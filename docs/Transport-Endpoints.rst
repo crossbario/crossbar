@@ -111,22 +111,31 @@ instead of "host"):
        }
     }
 
-+-----------------------+---------------+
-| Option                | Description   |
-+=======================+===============+
-| **``key``**           |               |
-+-----------------------+---------------+
-| **``certificate``**   |               |
-+-----------------------+---------------+
-| **``dhparam``**       | Ignored, see  |
-|                       | below         |
-+-----------------------+---------------+
-| **``ciphers``**       | Ignored, see  |
-|                       | below         |
-+-----------------------+---------------+
++-----------------------+------------------------------------------------------------+
+| Option                | Description                                                |
++=======================+============================================================+
+| **``key``**           | server private key file (*required*)                       |
++-----------------------+------------------------------------------------------------+
+| **``certificate``**   | server certificate file (*required*)                       |
++-----------------------+------------------------------------------------------------+
+| **``min_version``**   | minimum TLS protocol version to accept: ``"1.2"``          |
+|                       | or ``"1.3"`` (default: ``"1.3"``). See below.              |
++-----------------------+------------------------------------------------------------+
+| **``dhparam``**       | Ignored, see below                                         |
++-----------------------+------------------------------------------------------------+
+| **``ciphers``**       | Ignored, see below                                         |
++-----------------------+------------------------------------------------------------+
 
-TLS listening endpoints accept TLS 1.3 only. ``dhparam`` and ``ciphers``
-are TLS 1.2 settings: they are still accepted, but have no effect. See
+TLS listening endpoints accept **TLS 1.3 only by default** (``min_version``
+defaults to ``"1.3"``, as since #2325). Set ``min_version`` to ``"1.2"`` to
+also accept TLS 1.2 connections. The one common reason to do so is
+WAMP-Cryptosign channel binding with autobahn/asyncio clients: those use the
+Python standard library ``ssl`` module, which can only channel-bind on TLS
+1.2 (``tls-unique``), not on TLS 1.3 - see
+:doc:`Cryptosign Authentication <Cryptosign-Authentication>`.
+
+``dhparam`` and ``ciphers`` are TLS 1.2 tuning settings: they are still
+accepted, but have no effect - Crossbar.io uses secure built-in defaults. See
 :doc:`Secure WebSocket and HTTPS <Secure-WebSocket-and-HTTPS>`.
 
 --------------
