@@ -78,3 +78,98 @@ Here is an example configuration using static credentials taken from `this fully
         }
     }
     ...
+
+
+Channel Binding
+---------------
+
+WAMP-Cryptosign can be bound to the underlying TLS channel. When channel
+binding is in effect, both sides fold a value derived from the TLS connection
+(the "channel ID") into the challenge signature, so a signature made on one
+TLS connection does not verify on another. On an authenticated, bound
+connection this detects a terminating intermediary - an attacker who
+terminates the client's TLS and re-originates a second TLS connection to the
+router.
+
+A client requests channel binding in its WAMP-Cryptosign authenticator. On
+Crossbar.io you make it mandatory with the ``channel_binding`` option under
+``auth.cryptosign``::
+
+    ...
+    "auth": {
+        "cryptosign": {
+            "type": "static",
+            "channel_binding": "required",
+            "principals": {
+               ...
+            }
+        }
+    }
+    ...
+
++-----------------------+-----------------------------------------------------------------------+
+| Option                | Description                                                           |
++=======================+=======================================================================+
+| ``channel_binding``   | ``"required"`` or ``"optional"`` (default: ``"optional"``).           |
+|                       | ``"required"`` denies any session that is not channel bound.          |
++-----------------------+-----------------------------------------------------------------------+
+
+
+Binding type and TLS version
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The binding type is selected automatically from the negotiated TLS version;
+it is never configured explicitly:
+
+- **TLS 1.3** uses ``tls-exporter`` (`RFC 9266
+  <https://www.rfc-editor.org/rfc/rfc9266.html>`__): 32 bytes of exported
+  keying material, symmetric (client and server derive the same value,
+  independent of session resumption).
+- **TLS 1.2** uses ``tls-unique`` (`RFC 5929
+  <https://www.rfc-editor.org/rfc/rfc5929.html>`__): derived from the first
+  TLS Finished message of the handshake.
+
+Crossbar.io listening endpoints are **TLS 1.3 only by default**, so the
+default binding is ``tls-exporter``.
+
+**Backend support.** Crossbar.io runs on Twisted (pyOpenSSL) and can bind on
+both TLS 1.2 and TLS 1.3. WAMP clients on **autobahn/asyncio** use the Python
+standard library ``ssl`` module, which exposes only ``tls-unique`` - such a
+client **cannot channel-bind on TLS 1.3**. To channel-bind an asyncio client,
+set ``min_version: "1.2"`` on the listening ``endpoint.tls`` (see
+:doc:`Transport Endpoints <Transport-Endpoints>`) so the connection can
+negotiate TLS 1.2 and use ``tls-unique``. Under ``channel_binding:
+"required"`` with the default TLS 1.3, an asyncio client is **denied** because
+it cannot produce a binding. Twisted clients - including Crossbar.io
+router-to-router links - bind on TLS 1.3 with ``tls-exporter`` and are
+unaffected.
+
+Channel binding requires **autobahn >= 26.11.2** on both ends (the version
+that produces and consumes ``tls-exporter``).
+
+.. warning::
+
+    **Interoperability break.** A Crossbar.io router on TLS 1.3 uses
+    ``tls-exporter``; a peer running an older Crossbar.io or ``autobahn <
+    26.11.2`` still uses ``tls-unique`` on the same connection. The two sides
+    then derive different channel IDs, the WAMP-Cryptosign signature does not
+    verify, and authentication **fails closed** (the session is denied). This
+    affects only connections that use WAMP-Cryptosign channel binding,
+    including router-to-router links. Upgrade both ends together.
+
+.. note::
+
+    **Defense in depth, not a complete fix for wamp-proto#585.** In
+    WAMP-Cryptosign mutual authentication the router signs a client-supplied
+    challenge with the node key. Channel binding, together with the 32-byte
+    challenge check (Crossbar.io rejects any client ``challenge`` in
+    ``HELLO.authextra`` that is not exactly 32 bytes of valid hex), *raises
+    the bar* against the pre-authentication signing-oracle issue
+    `wamp-proto#585 <https://github.com/wamp-proto/wamp-proto/issues/585>`__,
+    but does not by itself close it: the router signs ``challenge XOR
+    channel_id`` and the client controls the challenge, so the channel ID
+    cancels out of the router-signing direction. Channel binding *is* a strong
+    credential-forwarding defense in the client-authentication direction,
+    where the challenge is a router-generated random nonce. The full fix is
+    the wamp-proto#585 protocol change: signing a hash over a transcript that
+    includes a role-specific domain tag and a signer-chosen nonce.
