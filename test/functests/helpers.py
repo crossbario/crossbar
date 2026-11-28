@@ -30,7 +30,87 @@ import txaio
 txaio.use_twisted()
 
 from autobahn.twisted.wamp import ApplicationRunner, ApplicationSession
+from autobahn.twisted.component import Component
 from autobahn.wamp import cryptosign
+
+
+# WAMP-Cryptosign test identity for the #2371 authentication test matrix. This is a
+# deterministic, test-only Ed25519 key pair (seed = b'crossbar-2371-matrix-testkey-32b');
+# it is not a secret and must never be used outside the tests.
+MATRIX_AUTHID = u'matrix-client'
+MATRIX_PRIVKEY_HEX = u'63726f73736261722d323337312d6d61747269782d746573746b65792d333262'
+MATRIX_PUBKEY_HEX = u'b7fdc4486c2eeb8922c25c6992dd3aed6bf0ce5e97a91be099aee0e5397017b6'
+
+
+def cryptosign_matrix_client(reactor, host, port, path, tls=None, channel_binding=None,
+                             authid=MATRIX_AUTHID, privkey=MATRIX_PRIVKEY_HEX,
+                             realm=u'auth_realm'):
+    """
+    Build an autobahn ``Component`` that authenticates to the #2371 matrix router with
+    WAMP-Cryptosign and connects to ``ws(s)://host:port/path``.
+
+    :param tls: a ``twisted.internet.ssl.CertificateOptions`` (or ``None`` for plain TCP)
+        that the client uses to verify the server it connects to (the router directly, or a
+        TLS-intercepting proxy).
+    :param channel_binding: if given (e.g. ``"tls-exporter"`` or ``"tls-unique"``), the client
+        *requests* channel binding; autobahn resolves the version-correct type (#2078).
+
+    :returns: a 2-tuple ``(component, done)`` where ``done`` is a Deferred that fires with
+        ``(session, details)`` on a successful join, or errbacks on authentication failure /
+        disconnect before join. ``is_fatal`` is set so a denied authentication fails fast
+        instead of reconnecting.
+    """
+    scheme = u'wss' if tls is not None else u'ws'
+    endpoint = {u'type': u'tcp', u'host': host, u'port': port}
+    if tls is not None:
+        endpoint[u'tls'] = tls
+    transport = {
+        u'type': u'websocket',
+        u'url': u'{}://{}:{}/{}'.format(scheme, host, port, path),
+        u'endpoint': endpoint,
+        # do not reconnect: a denied authentication should fail fast with its real reason,
+        # not be retried until the component gives up ("Exhausted all transport ...")
+        u'max_retries': 0,
+    }
+    authextra = {}
+    if channel_binding:
+        authextra[u'channel_binding'] = channel_binding
+    comp = Component(
+        transports=[transport],
+        realm=realm,
+        authentication={
+            u'cryptosign': {
+                u'authid': authid,
+                u'privkey': privkey,
+                u'authextra': authextra,
+            },
+        },
+        is_fatal=lambda _: True,
+    )
+
+    done = Deferred()
+
+    @comp.on_join
+    def _joined(session, details):
+        if not done.called:
+            done.callback((session, details))
+
+    @comp.on_leave
+    def _left(session, details):
+        # the router ABORTed/denied the session before (or without) a join: surface the
+        # actual reason (e.g. "wamp.error.not_authorized" + message) to the caller
+        if not done.called:
+            done.errback(RuntimeError(u'{}: {}'.format(
+                getattr(details, 'reason', None), getattr(details, 'message', None))))
+
+    @comp.on_disconnect
+    def _disconnected(session, was_clean=False):
+        if not done.called:
+            done.errback(RuntimeError('disconnected before join (authentication refused)'))
+
+    start_d = comp.start(reactor)
+    start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
+    return comp, done
 
 from crossbar._util import hl
 from crossbar.shell.command import CmdListManagementRealms

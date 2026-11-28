@@ -42,6 +42,7 @@ import pytest
 
 from .launcher import create_virtualenv
 from .helpers import _create_temp, _cleanup_crossbar, start_cfx, start_crossbar
+from .helpers import MATRIX_AUTHID, MATRIX_PUBKEY_HEX
 
 __all__ = (
     'session_temp',
@@ -808,6 +809,136 @@ def crypto_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
                 self.done.errback(RuntimeError("Address already in use"))
 
     tempdir = _create_temp(request, prefix="cts_auth")
+    listening = Deferred()
+    protocol = pytest.blockon(
+        start_crossbar(
+            reactor, virtualenv, tempdir, crossbar_config,
+            stdout=WaitForTransport(listening),
+            stderr=WaitForTransport(listening),
+            log_level='debug' if request.config.getoption('logdebug', False) else False,
+        )
+    )
+    request.addfinalizer(partial(_cleanup_crossbar, protocol))
+
+    timeout = sleep(crossbar_startup_timeout)
+    pytest.blockon(DeferredList([timeout, listening], fireOnOneErrback=True, fireOnOneCallback=True))
+    if timeout.called:
+        raise RuntimeError("Timeout waiting for crossbar to start")
+    return protocol
+
+
+def _matrix_cryptosign_auth(channel_binding):
+    """
+    A static WAMP-Cryptosign authentication config for the #2371 matrix, authorizing the
+    single test identity (:data:`MATRIX_AUTHID` / :data:`MATRIX_PUBKEY_HEX`) into the
+    "authenticated" role, with the given ``channel_binding`` ("optional" or "required").
+    """
+    return {
+        "cryptosign": {
+            "type": "static",
+            "channel_binding": channel_binding,
+            "principals": {
+                MATRIX_AUTHID: {
+                    "realm": "auth_realm",
+                    "role": "authenticated",
+                    "authorized_keys": [MATRIX_PUBKEY_HEX],
+                },
+            },
+        },
+    }
+
+
+@pytest.fixture(scope="session")
+def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert):
+    """
+    Router for the #2371 authentication test matrix: WAMP-Cryptosign (channel binding
+    "optional" and "required") and TLS client-certificate authentication, reached directly
+    or through a TLS-intercepting proxy.
+
+    This commit provides the WAMP-Cryptosign-over-TLS paths; further paths/endpoints
+    (TLS client-certificate auth, a plain-TCP endpoint for the no-TLS cells) are added by
+    later commits of the same matrix.
+    """
+    (privkey, certfile) = self_signed_cert
+
+    crossbar_config = {
+        "version": 2,
+        "controller": {},
+        "workers": [
+            {
+                "id": "matrix_testee",
+                "type": "router",
+                "realms": [
+                    {
+                        "name": "auth_realm",
+                        "roles": [
+                            {
+                                "name": "authenticated",
+                                "permissions": [
+                                    {
+                                        "uri": "*",
+                                        "allow": {
+                                            "publish": True,
+                                            "subscribe": True,
+                                            "call": True,
+                                            "register": True,
+                                        },
+                                        "cache": True,
+                                        "disclose": {
+                                            "caller": True,
+                                            "publisher": True,
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "transports": [
+                    {
+                        "type": "web",
+                        "id": "matrix_tls_0",
+                        "endpoint": {
+                            "type": "tcp",
+                            "port": 6600,
+                            "tls": {
+                                "key": privkey,
+                                "certificate": certfile,
+                            },
+                        },
+                        "paths": {
+                            "cs_opt": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("optional"),
+                            },
+                            "cs_req": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("required"),
+                            },
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+
+    class WaitForTransport(object):
+        def __init__(self, done):
+            self.data = ''
+            self.done = done
+
+        def write(self, data):
+            print(data, end='')
+            if self.done.called:
+                return
+            self.data = self.data + data
+            if "started Transport matrix_tls_0" in self.data:
+                print("Detected transport starting up")
+                self.done.callback(None)
+            if "Address already in use" in self.data:
+                self.done.errback(RuntimeError("Address already in use"))
+
+    tempdir = _create_temp(request, prefix="cts_matrix")
     listening = Deferred()
     protocol = pytest.blockon(
         start_crossbar(
