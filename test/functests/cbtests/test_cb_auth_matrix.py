@@ -35,7 +35,21 @@ requested, no TLS): the outcome is to refuse, identically whether the server mak
 "optional" or "required", because a request for channel binding cannot be honoured without a
 TLS channel to bind to.
 
-The TLS-intercepting-proxy column is added by a later commit of the same matrix.
+And the TLS-intercepting-proxy column (an in-process proxy that terminates the client's TLS
+and re-originates a separate TLS connection to the router):
+
+- TLS client certificate through the proxy         -> fails: the router never sees the client's
+                                                      certificate (the proxy's back-side TLS has
+                                                      none, so the router refuses the handshake)
+- WAMP-Cryptosign, no binding, through the proxy    -> succeeds (nothing is bound to the channel)
+- WAMP-Cryptosign, binding requested, through proxy -> fails: the client binds to the
+                                                      client<->proxy channel, the router expects
+                                                      the proxy<->router channel - they differ
+- WAMP-Cryptosign, no TLS, through a plain relay     -> succeeds (a plain relay sees everything)
+
+Plus the issue's second "to-define" cell (a router accepting a client certificate presented by
+a proxy): not supported - if the proxy presents its own certificate, the router authenticates
+the PROXY, not the forwarded client; there is no mechanism to forward the client's identity.
 """
 
 from __future__ import print_function
@@ -48,12 +62,22 @@ from twisted.internet.defer import (
 from twisted.internet.ssl import CertificateOptions
 from OpenSSL import crypto
 
-from ..helpers import cryptosign_matrix_client, tls_cert_matrix_client
+from ..helpers import (
+    cryptosign_matrix_client, tls_cert_matrix_client,
+    tls_intercepting_proxy, plain_relay_proxy,
+)
 
 
 MATRIX_TLS_PORT = 6600
 MATRIX_TLS_CERT_PORT = 6601
 MATRIX_PLAIN_PORT = 6602
+
+# ports the in-process proxies listen on; the client connects to these instead of the router
+PROXY_CS_NO_BINDING_PORT = 7600
+PROXY_CS_BINDING_PORT = 7603
+PROXY_TLS_CERT_PORT = 7601
+PROXY_PLAIN_PORT = 7602
+PROXY_FORWARD_CERT_PORT = 7604
 
 
 def _ca_options(certfile):
@@ -79,6 +103,25 @@ def _client_cert_options(client_privkey, client_certfile, server_certfile):
     with open(server_certfile, 'r') as f:
         ca = crypto.load_certificate(crypto.FILETYPE_PEM, f.read())
     return CertificateOptions(privateKey=key, certificate=cert, caCerts=[ca])
+
+
+def _server_cert_options(privkey, certfile):
+    """
+    A server-side ``CertificateOptions`` presenting ``certfile`` (with ``privkey``) and NOT
+    requesting a client certificate - used for the intercepting proxy's front (listening) side.
+    """
+    with open(privkey, 'r') as f:
+        key = crypto.load_privatekey(crypto.FILETYPE_PEM, f.read())
+    with open(certfile, 'r') as f:
+        cert = crypto.load_certificate(crypto.FILETYPE_PEM, f.read())
+    return CertificateOptions(privateKey=key, certificate=cert)
+
+
+@inlineCallbacks
+def _stop_port(port):
+    """Stop a listening port (from the proxy helpers), tolerating a None/failed listen."""
+    if port is not None:
+        yield port.stopListening()
 
 
 @inlineCallbacks
@@ -270,3 +313,135 @@ def test_tls_client_cert_direct(reactor, matrix_crossbar, self_signed_cert, clie
         assert details.authrole == "authenticated", details
     finally:
         yield _safe_stop(comp)
+
+
+@inlineCallbacks
+def test_tls_client_cert_through_proxy_fails(reactor, matrix_crossbar, self_signed_cert,
+                                             client_cert, proxy_cert):
+    """
+    WAMP-TLS client certificate through a TLS-intercepting proxy: FAILS. The proxy terminates
+    the client's TLS and opens a new TLS connection to the router without a client certificate,
+    so the router (whose tls_cert listener requires one) never sees the client's certificate.
+    """
+    (server_privkey, server_certfile) = self_signed_cert
+    (client_privkey, client_certfile, client_sha1) = client_cert
+    (proxy_privkey, proxy_certfile, proxy_sha1) = proxy_cert
+    port = yield tls_intercepting_proxy(
+        reactor, PROXY_TLS_CERT_PORT, _server_cert_options(proxy_privkey, proxy_certfile),
+        "localhost", MATRIX_TLS_CERT_PORT, _ca_options(server_certfile),
+    )
+    comp, done = tls_cert_matrix_client(
+        reactor, "localhost", PROXY_TLS_CERT_PORT, "tls_cert",
+        tls=_client_cert_options(client_privkey, client_certfile, proxy_certfile),
+    )
+    try:
+        yield _await_join(done)
+        assert False, "expected WAMP-TLS auth through the intercepting proxy to fail"
+    except RuntimeError as e:
+        assert "timed out" not in str(e), "auth did not fail; it timed out"
+    finally:
+        yield _safe_stop(comp)
+        yield _stop_port(port)
+
+
+@inlineCallbacks
+def test_cryptosign_no_binding_through_proxy(reactor, matrix_crossbar, self_signed_cert, proxy_cert):
+    """
+    WAMP-Cryptosign without channel binding through a TLS-intercepting proxy: succeeds - there
+    is nothing bound to the TLS channel, so terminating and re-originating the TLS is invisible.
+    """
+    (server_privkey, server_certfile) = self_signed_cert
+    (proxy_privkey, proxy_certfile, proxy_sha1) = proxy_cert
+    port = yield tls_intercepting_proxy(
+        reactor, PROXY_CS_NO_BINDING_PORT, _server_cert_options(proxy_privkey, proxy_certfile),
+        "localhost", MATRIX_TLS_PORT, _ca_options(server_certfile),
+    )
+    comp, done = cryptosign_matrix_client(
+        reactor, "localhost", PROXY_CS_NO_BINDING_PORT, "cs_opt",
+        tls=_ca_options(proxy_certfile), channel_binding=None,
+    )
+    try:
+        session, details = yield _await_join(done)
+        assert details.authrole == "authenticated", details
+        assert details.authmethod == "cryptosign", details
+    finally:
+        yield _safe_stop(comp)
+        yield _stop_port(port)
+
+
+@inlineCallbacks
+def test_cryptosign_binding_through_proxy_fails(reactor, matrix_crossbar, self_signed_cert, proxy_cert):
+    """
+    WAMP-Cryptosign WITH channel binding through a TLS-intercepting proxy: FAILS. The client
+    binds its signature to the client<->proxy TLS channel, but the router computes the binding
+    over the separate proxy<->router TLS channel; the two differ, so the signed message is not
+    what the router expects (this is exactly how a client detects an intercepting proxy).
+    """
+    (server_privkey, server_certfile) = self_signed_cert
+    (proxy_privkey, proxy_certfile, proxy_sha1) = proxy_cert
+    port = yield tls_intercepting_proxy(
+        reactor, PROXY_CS_BINDING_PORT, _server_cert_options(proxy_privkey, proxy_certfile),
+        "localhost", MATRIX_TLS_PORT, _ca_options(server_certfile),
+    )
+    comp, done = cryptosign_matrix_client(
+        reactor, "localhost", PROXY_CS_BINDING_PORT, "cs_opt",
+        tls=_ca_options(proxy_certfile), channel_binding="tls-exporter",
+    )
+    try:
+        yield _await_join(done)
+        assert False, "expected channel-bound auth through the intercepting proxy to be refused"
+    except RuntimeError as e:
+        assert "timed out" not in str(e), "auth was not refused; it timed out"
+        assert "bogus" in str(e) or "not_authorized" in str(e), str(e)
+    finally:
+        yield _safe_stop(comp)
+        yield _stop_port(port)
+
+
+@inlineCallbacks
+def test_cryptosign_notls_through_plain_relay(reactor, matrix_crossbar):
+    """
+    WAMP-Cryptosign over plain TCP through a plain relay (nothing to terminate): succeeds - a
+    relay that sees everything cannot be detected without a bound credential.
+    """
+    port = yield plain_relay_proxy(reactor, PROXY_PLAIN_PORT, "localhost", MATRIX_PLAIN_PORT)
+    comp, done = cryptosign_matrix_client(
+        reactor, "localhost", PROXY_PLAIN_PORT, "cs_opt",
+        tls=None, channel_binding=None,
+    )
+    try:
+        session, details = yield _await_join(done)
+        assert details.authrole == "authenticated", details
+        assert details.authmethod == "cryptosign", details
+    finally:
+        yield _safe_stop(comp)
+        yield _stop_port(port)
+
+
+@inlineCallbacks
+def test_tls_client_cert_proxy_forwards_own_cert(reactor, matrix_crossbar, self_signed_cert, proxy_cert):
+    """
+    The issue's second "to-define" cell (a router accepting a client certificate presented by a
+    proxy): NOT supported. The proxy can only present its OWN certificate on the back side, so
+    the router authenticates the PROXY (principal "proxy-forwarded"), not the original client
+    (whose identity, "tls-client", is NOT forwarded).
+    """
+    (server_privkey, server_certfile) = self_signed_cert
+    (proxy_privkey, proxy_certfile, proxy_sha1) = proxy_cert
+    port = yield tls_intercepting_proxy(
+        reactor, PROXY_FORWARD_CERT_PORT, _server_cert_options(proxy_privkey, proxy_certfile),
+        "localhost", MATRIX_TLS_CERT_PORT,
+        _client_cert_options(proxy_privkey, proxy_certfile, server_certfile),
+    )
+    comp, done = tls_cert_matrix_client(
+        reactor, "localhost", PROXY_FORWARD_CERT_PORT, "tls_cert",
+        tls=_ca_options(proxy_certfile),
+    )
+    try:
+        session, details = yield _await_join(done)
+        assert details.authmethod == "tls", details
+        # the router authenticated the PROXY's identity, not the original client's
+        assert details.authid == "proxy-forwarded", details
+    finally:
+        yield _safe_stop(comp)
+        yield _stop_port(port)

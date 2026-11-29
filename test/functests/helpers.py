@@ -22,6 +22,8 @@ from autobahn.twisted.util import sleep
 from twisted.internet.defer import Deferred, DeferredList, inlineCallbacks, returnValue
 from twisted.internet.protocol import ProcessProtocol
 from twisted.internet.error import ProcessExitedAlready
+from twisted.internet.endpoints import SSL4ServerEndpoint, SSL4ClientEndpoint, TCP4ServerEndpoint
+from twisted.protocols import portforward
 
 
 import os
@@ -118,6 +120,59 @@ def tls_cert_matrix_client(reactor, host, port, path, tls,
     start_d = comp.start(reactor)
     start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
     return comp, done
+
+
+class _TlsTerminatorProxyServer(portforward.ProxyServer):
+    """
+    Front side of the in-process TLS-intercepting proxy: the client's TLS is terminated here
+    (this protocol sees the decrypted bytes), and a *separate* TLS connection to the router is
+    opened for the back side - so the client and the router never share a TLS channel. This is
+    what a corporate TLS-intercepting proxy (e.g. mitmproxy) does, and why a channel binding
+    computed by the client does not match the one computed by the router.
+    """
+    def connectionMade(self):
+        # don't read from the client until the back-side connection exists (portforward)
+        self.transport.pauseProducing()
+        client = self.clientProtocolFactory()
+        client.setServer(self)
+        SSL4ClientEndpoint(
+            self.factory.reactor, self.factory.host, self.factory.port, self.factory.router_options,
+        ).connect(client)
+
+
+class _TlsTerminatorProxyFactory(portforward.ProxyFactory):
+    protocol = _TlsTerminatorProxyServer
+
+    def __init__(self, reactor, host, port, router_options):
+        portforward.ProxyFactory.__init__(self, host, port)
+        self.reactor = reactor
+        self.router_options = router_options
+
+
+def tls_intercepting_proxy(reactor, listen_port, proxy_server_options,
+                           router_host, router_port, router_options):
+    """
+    Start an in-process TLS-intercepting proxy: it listens for TLS on ``listen_port``
+    (presenting ``proxy_server_options`` - a ``CertificateOptions`` the client must trust),
+    terminates the client's TLS, and relays the plaintext over a *separate* TLS connection to
+    ``router_host:router_port`` (verified / presented via ``router_options``).
+
+    :returns: a Deferred firing with the ``IListeningPort`` (call ``stopListening()`` to stop).
+    """
+    factory = _TlsTerminatorProxyFactory(reactor, router_host, router_port, router_options)
+    return SSL4ServerEndpoint(reactor, listen_port, proxy_server_options).listen(factory)
+
+
+def plain_relay_proxy(reactor, listen_port, router_host, router_port):
+    """
+    Start an in-process plain-TCP relay (a proxy with no TLS to terminate): it forwards bytes
+    verbatim to ``router_host:router_port``. Models a plain relay that "sees everything" - the
+    no-TLS cells are expected to authenticate through it unchanged.
+
+    :returns: a Deferred firing with the ``IListeningPort``.
+    """
+    factory = portforward.ProxyFactory(router_host, router_port)
+    return TCP4ServerEndpoint(reactor, listen_port).listen(factory)
 
 
 def cryptosign_matrix_client(reactor, host, port, path, tls=None, channel_binding=None,

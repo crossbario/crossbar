@@ -708,6 +708,34 @@ def client_cert(request):
     return (privkey, certfile, sha1)
 
 
+@pytest.fixture(scope='session')
+def proxy_cert(request):
+    # a fresh self-signed certificate (+ key) for the in-process TLS-intercepting proxy. It is
+    # used both as the proxy's TLS SERVER certificate (the client trusts it, modelling a proxy
+    # CA installed on the client) and, for the "proxy forwards its own cert" cell, as the proxy's
+    # TLS CLIENT certificate to the router. Returns its SHA-1 fingerprint too (colon-hex).
+    tmp = mkdtemp()
+
+    def cleanup():
+        try:
+            shutil.rmtree(tmp)
+        except:
+            print('Failed to remove "{}".'.format(tmp))
+    request.addfinalizer(cleanup)
+
+    privkey = path.join(tmp, 'proxy.key')
+    certfile = path.join(tmp, 'proxy.crt')
+
+    check_call(["openssl", "req", "-nodes", "-new", "-x509", "-keyout", privkey,
+                "-subj", "/C=CA/ST=Germany/L=Erlangen/O=Tavendo/CN=tls-proxy/",
+                "-out", certfile])
+
+    out = check_output(["openssl", "x509", "-in", certfile, "-noout", "-fingerprint", "-sha1"])
+    sha1 = out.decode("ascii").strip().split('=', 1)[1].upper()
+
+    return (privkey, certfile, sha1)
+
+
 @pytest.fixture(scope="session")
 def crypto_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert):
     """
@@ -878,7 +906,7 @@ def _matrix_cryptosign_auth(channel_binding):
 
 
 @pytest.fixture(scope="session")
-def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert, client_cert):
+def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert, client_cert, proxy_cert):
     """
     Router for the #2371 authentication test matrix: WAMP-Cryptosign (channel binding
     "optional" and "required") and TLS client-certificate authentication, reached directly
@@ -891,6 +919,7 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
     """
     (privkey, certfile) = self_signed_cert
     (client_privkey, client_certfile, client_sha1) = client_cert
+    (proxy_privkey, proxy_certfile, proxy_sha1) = proxy_cert
 
     crossbar_config = {
         "version": 2,
@@ -961,7 +990,10 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
                             "tls": {
                                 "key": privkey,
                                 "certificate": certfile,
-                                "ca_certificates": [client_certfile],
+                                # trust BOTH the direct client's cert and the proxy's own cert:
+                                # the latter lets the "proxy forwards its own cert" cell show
+                                # that the router authenticates the proxy, not the client.
+                                "ca_certificates": [client_certfile, proxy_certfile],
                             },
                         },
                         "paths": {
@@ -973,6 +1005,12 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
                                         "principals": {
                                             "tls-client": {
                                                 "certificate-sha1": client_sha1,
+                                                "role": "authenticated",
+                                            },
+                                            # the proxy's own identity (NOT a way to forward
+                                            # the client's identity - there is none)
+                                            "proxy-forwarded": {
+                                                "certificate-sha1": proxy_sha1,
                                                 "role": "authenticated",
                                             },
                                         },
