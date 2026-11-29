@@ -226,6 +226,97 @@ def cryptosign_matrix_client(reactor, host, port, path, tls=None, channel_bindin
     start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
     return comp, done
 
+
+class _RecordingCryptosign(auth.AuthCryptoSign):
+    """
+    A WAMP-Cryptosign authenticator that records the AUTHENTICATE signature it produces into
+    ``sink['signature']`` (for the replay-refused test). It otherwise signs the challenge
+    exactly like the stock authenticator.
+    """
+    def __init__(self, sink, **kw):
+        auth.AuthCryptoSign.__init__(self, **kw)
+        self._sink = sink
+
+    def on_challenge(self, session, challenge):
+        d = auth.AuthCryptoSign.on_challenge(self, session, challenge)
+
+        def _record(signature):
+            self._sink[u'signature'] = signature
+            return signature
+
+        txaio.add_callbacks(d, _record, None)
+        return d
+
+
+class _ReplayCryptosign(auth.AuthCryptoSign):
+    """
+    A WAMP-Cryptosign authenticator that IGNORES the fresh challenge and replays a previously
+    captured AUTHENTICATE signature verbatim - used to prove the router refuses a replayed
+    signature (it was computed over an earlier, now-stale challenge).
+    """
+    def __init__(self, signature, **kw):
+        auth.AuthCryptoSign.__init__(self, **kw)
+        self._replay_signature = signature
+
+    def on_challenge(self, session, challenge):
+        # deliberately ignore `challenge`: return the signature captured for an EARLIER challenge
+        return self._replay_signature
+
+
+def _cryptosign_matrix_component(reactor, host, port, path, tls, authenticator, realm):
+    """
+    Build + start a matrix ``Component`` using an explicit WAMP-Cryptosign ``authenticator``
+    instance (an ``IAuthenticator``), connecting to ``ws(s)://host:port/path``. Shared by the
+    record/replay clients; mirrors the transport wiring of :func:`cryptosign_matrix_client`.
+    """
+    scheme = u'wss' if tls is not None else u'ws'
+    endpoint = {u'type': u'tcp', u'host': host, u'port': port}
+    if tls is not None:
+        endpoint[u'tls'] = tls
+    transport = {
+        u'type': u'websocket',
+        u'url': u'{}://{}:{}/{}'.format(scheme, host, port, path),
+        u'endpoint': endpoint,
+        u'max_retries': 0,
+    }
+    comp = Component(
+        transports=[transport],
+        realm=realm,
+        authentication={u'cryptosign': authenticator},
+        is_fatal=lambda _: True,
+    )
+    done = _wire_matrix_done(comp)
+    start_d = comp.start(reactor)
+    start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
+    return comp, done
+
+
+def recording_cryptosign_client(reactor, host, port, path, sink, tls=None,
+                                authid=MATRIX_AUTHID, privkey=MATRIX_PRIVKEY_HEX,
+                                realm=u'auth_realm'):
+    """
+    A matrix WAMP-Cryptosign client that authenticates normally AND records the AUTHENTICATE
+    signature it sends into ``sink['signature']`` (so it can later be replayed).
+
+    :returns: a 2-tuple ``(component, done)`` - see :func:`cryptosign_matrix_client`.
+    """
+    authenticator = _RecordingCryptosign(sink, authid=authid, privkey=privkey)
+    return _cryptosign_matrix_component(reactor, host, port, path, tls, authenticator, realm)
+
+
+def replay_cryptosign_client(reactor, host, port, path, signature, tls=None,
+                             authid=MATRIX_AUTHID, privkey=MATRIX_PRIVKEY_HEX,
+                             realm=u'auth_realm'):
+    """
+    A matrix WAMP-Cryptosign client that replays a previously captured ``signature`` instead of
+    signing the fresh challenge - used to assert the router refuses the replay.
+
+    :returns: a 2-tuple ``(component, done)`` - see :func:`cryptosign_matrix_client`.
+    """
+    authenticator = _ReplayCryptosign(signature, authid=authid, privkey=privkey)
+    return _cryptosign_matrix_component(reactor, host, port, path, tls, authenticator, realm)
+
+
 from crossbar._util import hl
 from crossbar.shell.command import CmdListManagementRealms
 

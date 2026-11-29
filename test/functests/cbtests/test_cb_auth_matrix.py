@@ -50,6 +50,12 @@ and re-originates a separate TLS connection to the router):
 Plus the issue's second "to-define" cell (a router accepting a client certificate presented by
 a proxy): not supported - if the proxy presents its own certificate, the router authenticates
 the PROXY, not the forwarded client; there is no mechanism to forward the client's identity.
+
+Replay resistance (WAMP-Cryptosign):
+
+- an AUTHENTICATE signature captured from one successful authentication is refused when
+  replayed into a second session -> the router issues a fresh random challenge every time, so
+  the replayed signature (computed over the earlier challenge) no longer matches.
 """
 
 from __future__ import print_function
@@ -65,6 +71,7 @@ from OpenSSL import crypto
 from ..helpers import (
     cryptosign_matrix_client, tls_cert_matrix_client,
     tls_intercepting_proxy, plain_relay_proxy,
+    recording_cryptosign_client, replay_cryptosign_client,
 )
 
 
@@ -445,3 +452,41 @@ def test_tls_client_cert_proxy_forwards_own_cert(reactor, matrix_crossbar, self_
     finally:
         yield _safe_stop(comp)
         yield _stop_port(port)
+
+
+@inlineCallbacks
+def test_cryptosign_replay_refused(reactor, matrix_crossbar):
+    """
+    Replay resistance: capture the AUTHENTICATE signature from one successful WAMP-Cryptosign
+    authentication, then replay it verbatim in a second session. The router refuses the replay,
+    because it issues a fresh random challenge every time: the replayed signature was computed
+    over the FIRST challenge, so the message it recovers no longer matches the new challenge
+    ("message signed is bogus"). Run over plain TCP - replay resistance is a property of the
+    fresh challenge, independent of TLS.
+    """
+    captured = {}
+    # 1) record: a normal, successful cryptosign auth that captures the signature it sends
+    comp1, done1 = recording_cryptosign_client(
+        reactor, "localhost", MATRIX_PLAIN_PORT, "cs_opt", sink=captured, tls=None,
+    )
+    try:
+        session, details = yield _await_join(done1)
+        assert details.authrole == "authenticated", details
+        assert details.authmethod == "cryptosign", details
+    finally:
+        yield _safe_stop(comp1)
+    assert captured.get("signature"), "did not capture a signature from the first session"
+
+    # 2) replay: a second session that returns the captured signature for the fresh challenge
+    comp2, done2 = replay_cryptosign_client(
+        reactor, "localhost", MATRIX_PLAIN_PORT, "cs_opt",
+        signature=captured["signature"], tls=None,
+    )
+    try:
+        yield _await_join(done2)
+        assert False, "expected the router to refuse the replayed signature"
+    except RuntimeError as e:
+        assert "timed out" not in str(e), "replay was not refused; it timed out"
+        assert "bogus" in str(e) or "not_authorized" in str(e), str(e)
+    finally:
+        yield _safe_stop(comp2)
