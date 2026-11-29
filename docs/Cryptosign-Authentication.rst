@@ -89,7 +89,9 @@ binding is in effect, both sides fold a value derived from the TLS connection
 TLS connection does not verify on another. On an authenticated, bound
 connection this detects a terminating intermediary - an attacker who
 terminates the client's TLS and re-originates a second TLS connection to the
-router.
+router. For how channel binding, WAMP-TLS client certificates and replay
+resistance behave end-to-end through such a proxy, see
+:doc:`SSL/TLS Interception Proxies <SSL-TLS-Interception-Proxies>`.
 
 A client requests channel binding in its WAMP-Cryptosign authenticator. On
 Crossbar.io you make it mandatory with the ``channel_binding`` option under

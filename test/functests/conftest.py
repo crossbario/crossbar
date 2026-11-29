@@ -31,7 +31,7 @@ import json
 from tempfile import mkdtemp
 from functools import partial
 from os import environ, path, mkdir, listdir, walk
-from subprocess import check_call
+from subprocess import check_call, check_output
 
 from autobahn.twisted.util import sleep
 
@@ -42,6 +42,7 @@ import pytest
 
 from .launcher import create_virtualenv
 from .helpers import _create_temp, _cleanup_crossbar, start_cfx, start_crossbar
+from .helpers import MATRIX_AUTHID, MATRIX_PUBKEY_HEX
 
 __all__ = (
     'session_temp',
@@ -678,6 +679,63 @@ def self_signed_cert(request):
     return (privkey, certfile)
 
 
+@pytest.fixture(scope='session')
+def client_cert(request):
+    # a fresh self-signed CLIENT certificate (+ key) for WAMP-TLS client-certificate auth.
+    # The router trusts it directly (as its own CA) via "ca_certificates", and maps it to a
+    # principal by SHA-1 fingerprint.
+    tmp = mkdtemp()
+
+    def cleanup():
+        try:
+            shutil.rmtree(tmp)
+        except:
+            print('Failed to remove "{}".'.format(tmp))
+    request.addfinalizer(cleanup)
+
+    privkey = path.join(tmp, 'client.key')
+    certfile = path.join(tmp, 'client.crt')
+
+    check_call(["openssl", "req", "-nodes", "-new", "-x509", "-keyout", privkey,
+                "-subj", "/C=CA/ST=Germany/L=Erlangen/O=Tavendo/CN=tls-client/",
+                "-out", certfile])
+
+    # SHA-1 fingerprint in the colon-separated upper-case hex form crossbar matches against
+    # (see autobahn.util.peer_certificate_details): openssl prints "... Fingerprint=AB:CD:.."
+    out = check_output(["openssl", "x509", "-in", certfile, "-noout", "-fingerprint", "-sha1"])
+    sha1 = out.decode("ascii").strip().split('=', 1)[1].upper()
+
+    return (privkey, certfile, sha1)
+
+
+@pytest.fixture(scope='session')
+def proxy_cert(request):
+    # a fresh self-signed certificate (+ key) for the in-process TLS-intercepting proxy. It is
+    # used both as the proxy's TLS SERVER certificate (the client trusts it, modelling a proxy
+    # CA installed on the client) and, for the "proxy forwards its own cert" cell, as the proxy's
+    # TLS CLIENT certificate to the router. Returns its SHA-1 fingerprint too (colon-hex).
+    tmp = mkdtemp()
+
+    def cleanup():
+        try:
+            shutil.rmtree(tmp)
+        except:
+            print('Failed to remove "{}".'.format(tmp))
+    request.addfinalizer(cleanup)
+
+    privkey = path.join(tmp, 'proxy.key')
+    certfile = path.join(tmp, 'proxy.crt')
+
+    check_call(["openssl", "req", "-nodes", "-new", "-x509", "-keyout", privkey,
+                "-subj", "/C=CA/ST=Germany/L=Erlangen/O=Tavendo/CN=tls-proxy/",
+                "-out", certfile])
+
+    out = check_output(["openssl", "x509", "-in", certfile, "-noout", "-fingerprint", "-sha1"])
+    sha1 = out.decode("ascii").strip().split('=', 1)[1].upper()
+
+    return (privkey, certfile, sha1)
+
+
 @pytest.fixture(scope="session")
 def crypto_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert):
     """
@@ -808,6 +866,204 @@ def crypto_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
                 self.done.errback(RuntimeError("Address already in use"))
 
     tempdir = _create_temp(request, prefix="cts_auth")
+    listening = Deferred()
+    protocol = pytest.blockon(
+        start_crossbar(
+            reactor, virtualenv, tempdir, crossbar_config,
+            stdout=WaitForTransport(listening),
+            stderr=WaitForTransport(listening),
+            log_level='debug' if request.config.getoption('logdebug', False) else False,
+        )
+    )
+    request.addfinalizer(partial(_cleanup_crossbar, protocol))
+
+    timeout = sleep(crossbar_startup_timeout)
+    pytest.blockon(DeferredList([timeout, listening], fireOnOneErrback=True, fireOnOneCallback=True))
+    if timeout.called:
+        raise RuntimeError("Timeout waiting for crossbar to start")
+    return protocol
+
+
+def _matrix_cryptosign_auth(channel_binding):
+    """
+    A static WAMP-Cryptosign authentication config for the #2371 matrix, authorizing the
+    single test identity (:data:`MATRIX_AUTHID` / :data:`MATRIX_PUBKEY_HEX`) into the
+    "authenticated" role, with the given ``channel_binding`` ("optional" or "required").
+    """
+    return {
+        "cryptosign": {
+            "type": "static",
+            "channel_binding": channel_binding,
+            "principals": {
+                MATRIX_AUTHID: {
+                    "realm": "auth_realm",
+                    "role": "authenticated",
+                    "authorized_keys": [MATRIX_PUBKEY_HEX],
+                },
+            },
+        },
+    }
+
+
+@pytest.fixture(scope="session")
+def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert, client_cert, proxy_cert):
+    """
+    Router for the #2371 authentication test matrix: WAMP-Cryptosign (channel binding
+    "optional" and "required") and TLS client-certificate authentication, reached directly
+    or through a TLS-intercepting proxy.
+
+    Transports: "matrix_tls_0" (WAMP-Cryptosign over TLS, channel binding optional/required),
+    "matrix_tls_cert_0" (a separate TLS listener that requests a client certificate, for
+    WAMP-TLS), and "matrix_plain_0" (plain TCP, for the no-TLS cryptosign cells). The
+    TLS-intercepting-proxy column is added by a later commit of the same matrix.
+    """
+    (privkey, certfile) = self_signed_cert
+    (client_privkey, client_certfile, client_sha1) = client_cert
+    (proxy_privkey, proxy_certfile, proxy_sha1) = proxy_cert
+
+    crossbar_config = {
+        "version": 2,
+        "controller": {},
+        "workers": [
+            {
+                "id": "matrix_testee",
+                "type": "router",
+                "realms": [
+                    {
+                        "name": "auth_realm",
+                        "roles": [
+                            {
+                                "name": "authenticated",
+                                "permissions": [
+                                    {
+                                        "uri": "*",
+                                        "allow": {
+                                            "publish": True,
+                                            "subscribe": True,
+                                            "call": True,
+                                            "register": True,
+                                        },
+                                        "cache": True,
+                                        "disclose": {
+                                            "caller": True,
+                                            "publisher": True,
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "transports": [
+                    {
+                        "type": "web",
+                        "id": "matrix_tls_0",
+                        "endpoint": {
+                            "type": "tcp",
+                            "port": 6600,
+                            "tls": {
+                                "key": privkey,
+                                "certificate": certfile,
+                            },
+                        },
+                        "paths": {
+                            "cs_opt": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("optional"),
+                            },
+                            "cs_req": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("required"),
+                            },
+                        },
+                    },
+                    {
+                        # separate TLS listener that requests a client certificate
+                        # ("ca_certificates" => Twisted verifies the peer and fails the
+                        # handshake if none is presented); WAMP-TLS then maps the cert to
+                        # a principal by SHA-1 fingerprint.
+                        "type": "web",
+                        "id": "matrix_tls_cert_0",
+                        "endpoint": {
+                            "type": "tcp",
+                            "port": 6601,
+                            "tls": {
+                                "key": privkey,
+                                "certificate": certfile,
+                                # trust BOTH the direct client's cert and the proxy's own cert:
+                                # the latter lets the "proxy forwards its own cert" cell show
+                                # that the router authenticates the proxy, not the client.
+                                "ca_certificates": [client_certfile, proxy_certfile],
+                            },
+                        },
+                        "paths": {
+                            "tls_cert": {
+                                "type": "websocket",
+                                "auth": {
+                                    "tls": {
+                                        "type": "static",
+                                        "principals": {
+                                            "tls-client": {
+                                                "certificate-sha1": client_sha1,
+                                                "role": "authenticated",
+                                            },
+                                            # the proxy's own identity (NOT a way to forward
+                                            # the client's identity - there is none)
+                                            "proxy-forwarded": {
+                                                "certificate-sha1": proxy_sha1,
+                                                "role": "authenticated",
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    {
+                        # plain-TCP (no TLS) listener for the no-TLS cryptosign cells. There
+                        # is no TLS channel ID here, so channel binding cannot be satisfied:
+                        # a client that requests it is denied on both the "optional" and the
+                        # "required" path (fail closed), while a client that does not request
+                        # it authenticates on the "optional" path.
+                        "type": "web",
+                        "id": "matrix_plain_0",
+                        "endpoint": {
+                            "type": "tcp",
+                            "port": 6602,
+                        },
+                        "paths": {
+                            "cs_opt": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("optional"),
+                            },
+                            "cs_req": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("required"),
+                            },
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+
+    class WaitForTransport(object):
+        def __init__(self, done):
+            self.data = ''
+            self.done = done
+
+        def write(self, data):
+            print(data, end='')
+            if self.done.called:
+                return
+            self.data = self.data + data
+            if "started Transport matrix_plain_0" in self.data:
+                print("Detected transport starting up")
+                self.done.callback(None)
+            if "Address already in use" in self.data:
+                self.done.errback(RuntimeError("Address already in use"))
+
+    tempdir = _create_temp(request, prefix="cts_matrix")
     listening = Deferred()
     protocol = pytest.blockon(
         start_crossbar(

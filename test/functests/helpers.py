@@ -16,11 +16,14 @@ from tempfile import mkdtemp
 import pytest
 
 from autobahn.wamp import auth
+from autobahn.wamp.interfaces import IAuthenticator
 from autobahn.twisted.util import sleep
 
 from twisted.internet.defer import Deferred, DeferredList, inlineCallbacks, returnValue
 from twisted.internet.protocol import ProcessProtocol
 from twisted.internet.error import ProcessExitedAlready
+from twisted.internet.endpoints import SSL4ServerEndpoint, SSL4ClientEndpoint, TCP4ServerEndpoint
+from twisted.protocols import portforward
 
 
 import os
@@ -30,7 +33,289 @@ import txaio
 txaio.use_twisted()
 
 from autobahn.twisted.wamp import ApplicationRunner, ApplicationSession
+from autobahn.twisted.component import Component
 from autobahn.wamp import cryptosign
+
+
+# WAMP-Cryptosign test identity for the #2371 authentication test matrix. This is a
+# deterministic, test-only Ed25519 key pair (seed = b'crossbar-2371-matrix-testkey-32b');
+# it is not a secret and must never be used outside the tests.
+MATRIX_AUTHID = u'matrix-client'
+MATRIX_PRIVKEY_HEX = u'63726f73736261722d323337312d6d61747269782d746573746b65792d333262'
+MATRIX_PUBKEY_HEX = u'b7fdc4486c2eeb8922c25c6992dd3aed6bf0ce5e97a91be099aee0e5397017b6'
+
+# authid the WAMP-TLS client-certificate cells offer in HELLO; the router assigns the
+# principal keyed under this authid in its "tls" auth config (keyed by certificate-sha1)
+TLS_MATRIX_AUTHID = u'tls-client'
+
+
+class _AuthTls(auth.AuthAnonymous):
+    """
+    Minimal client-side WAMP-TLS authenticator: it makes the session offer authmethod
+    "tls" (and an authid) in HELLO. WAMP-TLS authenticates the client via the TLS client
+    certificate presented in the handshake, so there is no challenge/response step - this
+    mirrors the (equally challenge-less) anonymous authenticator.
+    """
+    name = u'tls'
+
+
+IAuthenticator.register(_AuthTls)
+
+
+def _wire_matrix_done(comp):
+    """
+    Attach on_join/on_leave/on_disconnect handlers to a matrix ``Component`` and return a
+    Deferred that fires with ``(session, details)`` on a successful join, or errbacks with
+    the real reason on a denied authentication / disconnect before join.
+    """
+    done = Deferred()
+
+    @comp.on_join
+    def _joined(session, details):
+        if not done.called:
+            done.callback((session, details))
+
+    @comp.on_leave
+    def _left(session, details):
+        # the router ABORTed/denied the session before (or without) a join: surface the
+        # actual reason (e.g. "wamp.error.not_authorized" + message) to the caller
+        if not done.called:
+            done.errback(RuntimeError(u'{}: {}'.format(
+                getattr(details, 'reason', None), getattr(details, 'message', None))))
+
+    @comp.on_disconnect
+    def _disconnected(session, was_clean=False):
+        if not done.called:
+            done.errback(RuntimeError('disconnected before join (authentication refused)'))
+
+    return done
+
+
+def tls_cert_matrix_client(reactor, host, port, path, tls,
+                           authid=TLS_MATRIX_AUTHID, realm=u'auth_realm'):
+    """
+    Build an autobahn ``Component`` that authenticates to the #2371 matrix router with
+    WAMP-TLS (client certificate) and connects to ``wss://host:port/path``.
+
+    :param tls: a ``twisted.internet.ssl.CertificateOptions`` carrying the client's own
+        certificate + private key (presented in the TLS handshake) and the CA(s) used to
+        verify the server it connects to (the router directly, or a TLS-intercepting proxy).
+
+    :returns: a 2-tuple ``(component, done)`` - see :func:`cryptosign_matrix_client`.
+    """
+    transport = {
+        u'type': u'websocket',
+        u'url': u'wss://{}:{}/{}'.format(host, port, path),
+        u'endpoint': {u'type': u'tcp', u'host': host, u'port': port, u'tls': tls},
+        # a denied authentication should fail fast with its real reason, not be retried
+        u'max_retries': 0,
+    }
+    comp = Component(
+        transports=[transport],
+        realm=realm,
+        authentication={u'tls': _AuthTls(authid=authid)},
+        is_fatal=lambda _: True,
+    )
+    done = _wire_matrix_done(comp)
+    start_d = comp.start(reactor)
+    start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
+    return comp, done
+
+
+class _TlsTerminatorProxyServer(portforward.ProxyServer):
+    """
+    Front side of the in-process TLS-intercepting proxy: the client's TLS is terminated here
+    (this protocol sees the decrypted bytes), and a *separate* TLS connection to the router is
+    opened for the back side - so the client and the router never share a TLS channel. This is
+    what a corporate TLS-intercepting proxy (e.g. mitmproxy) does, and why a channel binding
+    computed by the client does not match the one computed by the router.
+    """
+    def connectionMade(self):
+        # don't read from the client until the back-side connection exists (portforward)
+        self.transport.pauseProducing()
+        client = self.clientProtocolFactory()
+        client.setServer(self)
+        SSL4ClientEndpoint(
+            self.factory.reactor, self.factory.host, self.factory.port, self.factory.router_options,
+        ).connect(client)
+
+
+class _TlsTerminatorProxyFactory(portforward.ProxyFactory):
+    protocol = _TlsTerminatorProxyServer
+
+    def __init__(self, reactor, host, port, router_options):
+        portforward.ProxyFactory.__init__(self, host, port)
+        self.reactor = reactor
+        self.router_options = router_options
+
+
+def tls_intercepting_proxy(reactor, listen_port, proxy_server_options,
+                           router_host, router_port, router_options):
+    """
+    Start an in-process TLS-intercepting proxy: it listens for TLS on ``listen_port``
+    (presenting ``proxy_server_options`` - a ``CertificateOptions`` the client must trust),
+    terminates the client's TLS, and relays the plaintext over a *separate* TLS connection to
+    ``router_host:router_port`` (verified / presented via ``router_options``).
+
+    :returns: a Deferred firing with the ``IListeningPort`` (call ``stopListening()`` to stop).
+    """
+    factory = _TlsTerminatorProxyFactory(reactor, router_host, router_port, router_options)
+    return SSL4ServerEndpoint(reactor, listen_port, proxy_server_options).listen(factory)
+
+
+def plain_relay_proxy(reactor, listen_port, router_host, router_port):
+    """
+    Start an in-process plain-TCP relay (a proxy with no TLS to terminate): it forwards bytes
+    verbatim to ``router_host:router_port``. Models a plain relay that "sees everything" - the
+    no-TLS cells are expected to authenticate through it unchanged.
+
+    :returns: a Deferred firing with the ``IListeningPort``.
+    """
+    factory = portforward.ProxyFactory(router_host, router_port)
+    return TCP4ServerEndpoint(reactor, listen_port).listen(factory)
+
+
+def cryptosign_matrix_client(reactor, host, port, path, tls=None, channel_binding=None,
+                             authid=MATRIX_AUTHID, privkey=MATRIX_PRIVKEY_HEX,
+                             realm=u'auth_realm'):
+    """
+    Build an autobahn ``Component`` that authenticates to the #2371 matrix router with
+    WAMP-Cryptosign and connects to ``ws(s)://host:port/path``.
+
+    :param tls: a ``twisted.internet.ssl.CertificateOptions`` (or ``None`` for plain TCP)
+        that the client uses to verify the server it connects to (the router directly, or a
+        TLS-intercepting proxy).
+    :param channel_binding: if given (e.g. ``"tls-exporter"`` or ``"tls-unique"``), the client
+        *requests* channel binding; autobahn resolves the version-correct type (#2078).
+
+    :returns: a 2-tuple ``(component, done)`` where ``done`` is a Deferred that fires with
+        ``(session, details)`` on a successful join, or errbacks on authentication failure /
+        disconnect before join. ``is_fatal`` is set so a denied authentication fails fast
+        instead of reconnecting.
+    """
+    scheme = u'wss' if tls is not None else u'ws'
+    endpoint = {u'type': u'tcp', u'host': host, u'port': port}
+    if tls is not None:
+        endpoint[u'tls'] = tls
+    transport = {
+        u'type': u'websocket',
+        u'url': u'{}://{}:{}/{}'.format(scheme, host, port, path),
+        u'endpoint': endpoint,
+        # do not reconnect: a denied authentication should fail fast with its real reason,
+        # not be retried until the component gives up ("Exhausted all transport ...")
+        u'max_retries': 0,
+    }
+    authextra = {}
+    if channel_binding:
+        authextra[u'channel_binding'] = channel_binding
+    comp = Component(
+        transports=[transport],
+        realm=realm,
+        authentication={
+            u'cryptosign': {
+                u'authid': authid,
+                u'privkey': privkey,
+                u'authextra': authextra,
+            },
+        },
+        is_fatal=lambda _: True,
+    )
+
+    done = _wire_matrix_done(comp)
+    start_d = comp.start(reactor)
+    start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
+    return comp, done
+
+
+class _RecordingCryptosign(auth.AuthCryptoSign):
+    """
+    A WAMP-Cryptosign authenticator that records the AUTHENTICATE signature it produces into
+    ``sink['signature']`` (for the replay-refused test). It otherwise signs the challenge
+    exactly like the stock authenticator.
+    """
+    def __init__(self, sink, **kw):
+        auth.AuthCryptoSign.__init__(self, **kw)
+        self._sink = sink
+
+    def on_challenge(self, session, challenge):
+        d = auth.AuthCryptoSign.on_challenge(self, session, challenge)
+
+        def _record(signature):
+            self._sink[u'signature'] = signature
+            return signature
+
+        txaio.add_callbacks(d, _record, None)
+        return d
+
+
+class _ReplayCryptosign(auth.AuthCryptoSign):
+    """
+    A WAMP-Cryptosign authenticator that IGNORES the fresh challenge and replays a previously
+    captured AUTHENTICATE signature verbatim - used to prove the router refuses a replayed
+    signature (it was computed over an earlier, now-stale challenge).
+    """
+    def __init__(self, signature, **kw):
+        auth.AuthCryptoSign.__init__(self, **kw)
+        self._replay_signature = signature
+
+    def on_challenge(self, session, challenge):
+        # deliberately ignore `challenge`: return the signature captured for an EARLIER challenge
+        return self._replay_signature
+
+
+def _cryptosign_matrix_component(reactor, host, port, path, tls, authenticator, realm):
+    """
+    Build + start a matrix ``Component`` using an explicit WAMP-Cryptosign ``authenticator``
+    instance (an ``IAuthenticator``), connecting to ``ws(s)://host:port/path``. Shared by the
+    record/replay clients; mirrors the transport wiring of :func:`cryptosign_matrix_client`.
+    """
+    scheme = u'wss' if tls is not None else u'ws'
+    endpoint = {u'type': u'tcp', u'host': host, u'port': port}
+    if tls is not None:
+        endpoint[u'tls'] = tls
+    transport = {
+        u'type': u'websocket',
+        u'url': u'{}://{}:{}/{}'.format(scheme, host, port, path),
+        u'endpoint': endpoint,
+        u'max_retries': 0,
+    }
+    comp = Component(
+        transports=[transport],
+        realm=realm,
+        authentication={u'cryptosign': authenticator},
+        is_fatal=lambda _: True,
+    )
+    done = _wire_matrix_done(comp)
+    start_d = comp.start(reactor)
+    start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
+    return comp, done
+
+
+def recording_cryptosign_client(reactor, host, port, path, sink, tls=None,
+                                authid=MATRIX_AUTHID, privkey=MATRIX_PRIVKEY_HEX,
+                                realm=u'auth_realm'):
+    """
+    A matrix WAMP-Cryptosign client that authenticates normally AND records the AUTHENTICATE
+    signature it sends into ``sink['signature']`` (so it can later be replayed).
+
+    :returns: a 2-tuple ``(component, done)`` - see :func:`cryptosign_matrix_client`.
+    """
+    authenticator = _RecordingCryptosign(sink, authid=authid, privkey=privkey)
+    return _cryptosign_matrix_component(reactor, host, port, path, tls, authenticator, realm)
+
+
+def replay_cryptosign_client(reactor, host, port, path, signature, tls=None,
+                             authid=MATRIX_AUTHID, privkey=MATRIX_PRIVKEY_HEX,
+                             realm=u'auth_realm'):
+    """
+    A matrix WAMP-Cryptosign client that replays a previously captured ``signature`` instead of
+    signing the fresh challenge - used to assert the router refuses the replay.
+
+    :returns: a 2-tuple ``(component, done)`` - see :func:`cryptosign_matrix_client`.
+    """
+    authenticator = _ReplayCryptosign(signature, authid=authid, privkey=privkey)
+    return _cryptosign_matrix_component(reactor, host, port, path, tls, authenticator, realm)
+
 
 from crossbar._util import hl
 from crossbar.shell.command import CmdListManagementRealms
