@@ -9,6 +9,14 @@ authentication.
 This authentication takes place *after* the completion of the TLS
 handshake.
 
+.. note::
+
+    Because the client certificate is presented in the TLS handshake,
+    WAMP-TLS authentication **cannot traverse a TLS-intercepting proxy**: the
+    proxy terminates the client's TLS and opens a separate connection to the
+    router, which then never sees the client's certificate. See
+    :doc:`SSL/TLS Interception Proxies <SSL-TLS-Interception-Proxies>`.
+
 Static
 ------
 
