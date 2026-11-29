@@ -24,8 +24,18 @@ WAMP-TLS (client certificate) over TLS 1.3:
 
 - client presents its registered certificate      -> succeeds (authrole from the principal)
 
-The no-TLS cells and the TLS-intercepting-proxy column are added by later commits of the
-same matrix.
+WAMP-Cryptosign over plain TCP (no TLS):
+
+- channel binding not requested                   -> succeeds (there is nothing to bind to)
+- channel binding requested (server "optional")   -> denied: no TLS channel ID (fail closed)
+- channel binding requested (server "required")   -> denied: no TLS channel ID (fail closed)
+
+The last two resolve the issue's "to-define" cell (WAMP-Cryptosign, channel binding
+requested, no TLS): the outcome is to refuse, identically whether the server makes binding
+"optional" or "required", because a request for channel binding cannot be honoured without a
+TLS channel to bind to.
+
+The TLS-intercepting-proxy column is added by a later commit of the same matrix.
 """
 
 from __future__ import print_function
@@ -43,6 +53,7 @@ from ..helpers import cryptosign_matrix_client, tls_cert_matrix_client
 
 MATRIX_TLS_PORT = 6600
 MATRIX_TLS_CERT_PORT = 6601
+MATRIX_PLAIN_PORT = 6602
 
 
 def _ca_options(certfile):
@@ -174,6 +185,68 @@ def test_cryptosign_tls_required_no_binding_denied(reactor, matrix_crossbar, sel
     except RuntimeError as e:
         assert "timed out" not in str(e), "auth was not denied; it timed out"
         assert "not channel bound" in str(e) or "not_authorized" in str(e), str(e)
+    finally:
+        yield _safe_stop(comp)
+
+
+@inlineCallbacks
+def test_cryptosign_notls_no_binding_direct(reactor, matrix_crossbar):
+    """
+    WAMP-Cryptosign over plain TCP (no TLS), channel binding NOT requested, directly to the
+    router: succeeds (there is no channel to bind to, and the "optional" path does not require
+    one).
+    """
+    comp, done = cryptosign_matrix_client(
+        reactor, "localhost", MATRIX_PLAIN_PORT, "cs_opt",
+        tls=None, channel_binding=None,
+    )
+    try:
+        session, details = yield _await_join(done)
+        assert details.authrole == "authenticated", details
+        assert details.authmethod == "cryptosign", details
+        # a plain-TCP transport has no TLS channel id
+        assert not (session._transport.transport_details.channel_id or {})
+    finally:
+        yield _safe_stop(comp)
+
+
+@inlineCallbacks
+def test_cryptosign_notls_binding_requested_denied(reactor, matrix_crossbar):
+    """
+    Cell (a), server "optional": WAMP-Cryptosign over plain TCP with channel binding
+    requested is denied - there is no TLS channel ID to bind to (fail closed).
+    """
+    comp, done = cryptosign_matrix_client(
+        reactor, "localhost", MATRIX_PLAIN_PORT, "cs_opt",
+        tls=None, channel_binding="tls-exporter",
+    )
+    try:
+        yield _await_join(done)
+        assert False, "expected the router to deny the binding request over plain TCP"
+    except RuntimeError as e:
+        assert "timed out" not in str(e), "auth was not denied; it timed out"
+        assert "no TLS channel ID" in str(e) or "not_authorized" in str(e), str(e)
+    finally:
+        yield _safe_stop(comp)
+
+
+@inlineCallbacks
+def test_cryptosign_notls_required_binding_requested_denied(reactor, matrix_crossbar):
+    """
+    Cell (a), server "required": identical outcome to the "optional" case - requesting channel
+    binding over plain TCP is denied for the same reason (no TLS channel ID), so the server's
+    "required" vs "optional" policy makes no difference here.
+    """
+    comp, done = cryptosign_matrix_client(
+        reactor, "localhost", MATRIX_PLAIN_PORT, "cs_req",
+        tls=None, channel_binding="tls-exporter",
+    )
+    try:
+        yield _await_join(done)
+        assert False, "expected the router to deny the binding request over plain TCP"
+    except RuntimeError as e:
+        assert "timed out" not in str(e), "auth was not denied; it timed out"
+        assert "no TLS channel ID" in str(e) or "not_authorized" in str(e), str(e)
     finally:
         yield _safe_stop(comp)
 

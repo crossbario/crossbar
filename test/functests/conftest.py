@@ -884,10 +884,10 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
     "optional" and "required") and TLS client-certificate authentication, reached directly
     or through a TLS-intercepting proxy.
 
-    This commit provides the WAMP-Cryptosign-over-TLS paths (transport "matrix_tls_0") and
-    the WAMP-TLS client-certificate path (transport "matrix_tls_cert_0", a separate listener
-    that requests a client certificate); a plain-TCP endpoint for the no-TLS cells and the
-    proxy column are added by later commits of the same matrix.
+    Transports: "matrix_tls_0" (WAMP-Cryptosign over TLS, channel binding optional/required),
+    "matrix_tls_cert_0" (a separate TLS listener that requests a client certificate, for
+    WAMP-TLS), and "matrix_plain_0" (plain TCP, for the no-TLS cryptosign cells). The
+    TLS-intercepting-proxy column is added by a later commit of the same matrix.
     """
     (privkey, certfile) = self_signed_cert
     (client_privkey, client_certfile, client_sha1) = client_cert
@@ -981,6 +981,29 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
                             },
                         },
                     },
+                    {
+                        # plain-TCP (no TLS) listener for the no-TLS cryptosign cells. There
+                        # is no TLS channel ID here, so channel binding cannot be satisfied:
+                        # a client that requests it is denied on both the "optional" and the
+                        # "required" path (fail closed), while a client that does not request
+                        # it authenticates on the "optional" path.
+                        "type": "web",
+                        "id": "matrix_plain_0",
+                        "endpoint": {
+                            "type": "tcp",
+                            "port": 6602,
+                        },
+                        "paths": {
+                            "cs_opt": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("optional"),
+                            },
+                            "cs_req": {
+                                "type": "websocket",
+                                "auth": _matrix_cryptosign_auth("required"),
+                            },
+                        },
+                    },
                 ],
             }
         ],
@@ -996,7 +1019,7 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
             if self.done.called:
                 return
             self.data = self.data + data
-            if "started Transport matrix_tls_cert_0" in self.data:
+            if "started Transport matrix_plain_0" in self.data:
                 print("Detected transport starting up")
                 self.done.callback(None)
             if "Address already in use" in self.data:
