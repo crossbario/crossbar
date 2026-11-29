@@ -31,7 +31,7 @@ import json
 from tempfile import mkdtemp
 from functools import partial
 from os import environ, path, mkdir, listdir, walk
-from subprocess import check_call
+from subprocess import check_call, check_output
 
 from autobahn.twisted.util import sleep
 
@@ -679,6 +679,35 @@ def self_signed_cert(request):
     return (privkey, certfile)
 
 
+@pytest.fixture(scope='session')
+def client_cert(request):
+    # a fresh self-signed CLIENT certificate (+ key) for WAMP-TLS client-certificate auth.
+    # The router trusts it directly (as its own CA) via "ca_certificates", and maps it to a
+    # principal by SHA-1 fingerprint.
+    tmp = mkdtemp()
+
+    def cleanup():
+        try:
+            shutil.rmtree(tmp)
+        except:
+            print('Failed to remove "{}".'.format(tmp))
+    request.addfinalizer(cleanup)
+
+    privkey = path.join(tmp, 'client.key')
+    certfile = path.join(tmp, 'client.crt')
+
+    check_call(["openssl", "req", "-nodes", "-new", "-x509", "-keyout", privkey,
+                "-subj", "/C=CA/ST=Germany/L=Erlangen/O=Tavendo/CN=tls-client/",
+                "-out", certfile])
+
+    # SHA-1 fingerprint in the colon-separated upper-case hex form crossbar matches against
+    # (see autobahn.util.peer_certificate_details): openssl prints "... Fingerprint=AB:CD:.."
+    out = check_output(["openssl", "x509", "-in", certfile, "-noout", "-fingerprint", "-sha1"])
+    sha1 = out.decode("ascii").strip().split('=', 1)[1].upper()
+
+    return (privkey, certfile, sha1)
+
+
 @pytest.fixture(scope="session")
 def crypto_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert):
     """
@@ -849,17 +878,19 @@ def _matrix_cryptosign_auth(channel_binding):
 
 
 @pytest.fixture(scope="session")
-def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert):
+def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert, client_cert):
     """
     Router for the #2371 authentication test matrix: WAMP-Cryptosign (channel binding
     "optional" and "required") and TLS client-certificate authentication, reached directly
     or through a TLS-intercepting proxy.
 
-    This commit provides the WAMP-Cryptosign-over-TLS paths; further paths/endpoints
-    (TLS client-certificate auth, a plain-TCP endpoint for the no-TLS cells) are added by
-    later commits of the same matrix.
+    This commit provides the WAMP-Cryptosign-over-TLS paths (transport "matrix_tls_0") and
+    the WAMP-TLS client-certificate path (transport "matrix_tls_cert_0", a separate listener
+    that requests a client certificate); a plain-TCP endpoint for the no-TLS cells and the
+    proxy column are added by later commits of the same matrix.
     """
     (privkey, certfile) = self_signed_cert
+    (client_privkey, client_certfile, client_sha1) = client_cert
 
     crossbar_config = {
         "version": 2,
@@ -916,7 +947,40 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
                                 "auth": _matrix_cryptosign_auth("required"),
                             },
                         },
-                    }
+                    },
+                    {
+                        # separate TLS listener that requests a client certificate
+                        # ("ca_certificates" => Twisted verifies the peer and fails the
+                        # handshake if none is presented); WAMP-TLS then maps the cert to
+                        # a principal by SHA-1 fingerprint.
+                        "type": "web",
+                        "id": "matrix_tls_cert_0",
+                        "endpoint": {
+                            "type": "tcp",
+                            "port": 6601,
+                            "tls": {
+                                "key": privkey,
+                                "certificate": certfile,
+                                "ca_certificates": [client_certfile],
+                            },
+                        },
+                        "paths": {
+                            "tls_cert": {
+                                "type": "websocket",
+                                "auth": {
+                                    "tls": {
+                                        "type": "static",
+                                        "principals": {
+                                            "tls-client": {
+                                                "certificate-sha1": client_sha1,
+                                                "role": "authenticated",
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
                 ],
             }
         ],
@@ -932,7 +996,7 @@ def matrix_crossbar(reactor, request, virtualenv, session_temp, self_signed_cert
             if self.done.called:
                 return
             self.data = self.data + data
-            if "started Transport matrix_tls_0" in self.data:
+            if "started Transport matrix_tls_cert_0" in self.data:
                 print("Detected transport starting up")
                 self.done.callback(None)
             if "Address already in use" in self.data:

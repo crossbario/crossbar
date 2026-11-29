@@ -16,6 +16,7 @@ from tempfile import mkdtemp
 import pytest
 
 from autobahn.wamp import auth
+from autobahn.wamp.interfaces import IAuthenticator
 from autobahn.twisted.util import sleep
 
 from twisted.internet.defer import Deferred, DeferredList, inlineCallbacks, returnValue
@@ -40,6 +41,83 @@ from autobahn.wamp import cryptosign
 MATRIX_AUTHID = u'matrix-client'
 MATRIX_PRIVKEY_HEX = u'63726f73736261722d323337312d6d61747269782d746573746b65792d333262'
 MATRIX_PUBKEY_HEX = u'b7fdc4486c2eeb8922c25c6992dd3aed6bf0ce5e97a91be099aee0e5397017b6'
+
+# authid the WAMP-TLS client-certificate cells offer in HELLO; the router assigns the
+# principal keyed under this authid in its "tls" auth config (keyed by certificate-sha1)
+TLS_MATRIX_AUTHID = u'tls-client'
+
+
+class _AuthTls(auth.AuthAnonymous):
+    """
+    Minimal client-side WAMP-TLS authenticator: it makes the session offer authmethod
+    "tls" (and an authid) in HELLO. WAMP-TLS authenticates the client via the TLS client
+    certificate presented in the handshake, so there is no challenge/response step - this
+    mirrors the (equally challenge-less) anonymous authenticator.
+    """
+    name = u'tls'
+
+
+IAuthenticator.register(_AuthTls)
+
+
+def _wire_matrix_done(comp):
+    """
+    Attach on_join/on_leave/on_disconnect handlers to a matrix ``Component`` and return a
+    Deferred that fires with ``(session, details)`` on a successful join, or errbacks with
+    the real reason on a denied authentication / disconnect before join.
+    """
+    done = Deferred()
+
+    @comp.on_join
+    def _joined(session, details):
+        if not done.called:
+            done.callback((session, details))
+
+    @comp.on_leave
+    def _left(session, details):
+        # the router ABORTed/denied the session before (or without) a join: surface the
+        # actual reason (e.g. "wamp.error.not_authorized" + message) to the caller
+        if not done.called:
+            done.errback(RuntimeError(u'{}: {}'.format(
+                getattr(details, 'reason', None), getattr(details, 'message', None))))
+
+    @comp.on_disconnect
+    def _disconnected(session, was_clean=False):
+        if not done.called:
+            done.errback(RuntimeError('disconnected before join (authentication refused)'))
+
+    return done
+
+
+def tls_cert_matrix_client(reactor, host, port, path, tls,
+                           authid=TLS_MATRIX_AUTHID, realm=u'auth_realm'):
+    """
+    Build an autobahn ``Component`` that authenticates to the #2371 matrix router with
+    WAMP-TLS (client certificate) and connects to ``wss://host:port/path``.
+
+    :param tls: a ``twisted.internet.ssl.CertificateOptions`` carrying the client's own
+        certificate + private key (presented in the TLS handshake) and the CA(s) used to
+        verify the server it connects to (the router directly, or a TLS-intercepting proxy).
+
+    :returns: a 2-tuple ``(component, done)`` - see :func:`cryptosign_matrix_client`.
+    """
+    transport = {
+        u'type': u'websocket',
+        u'url': u'wss://{}:{}/{}'.format(host, port, path),
+        u'endpoint': {u'type': u'tcp', u'host': host, u'port': port, u'tls': tls},
+        # a denied authentication should fail fast with its real reason, not be retried
+        u'max_retries': 0,
+    }
+    comp = Component(
+        transports=[transport],
+        realm=realm,
+        authentication={u'tls': _AuthTls(authid=authid)},
+        is_fatal=lambda _: True,
+    )
+    done = _wire_matrix_done(comp)
+    start_d = comp.start(reactor)
+    start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
+    return comp, done
 
 
 def cryptosign_matrix_client(reactor, host, port, path, tls=None, channel_binding=None,
@@ -88,26 +166,7 @@ def cryptosign_matrix_client(reactor, host, port, path, tls=None, channel_bindin
         is_fatal=lambda _: True,
     )
 
-    done = Deferred()
-
-    @comp.on_join
-    def _joined(session, details):
-        if not done.called:
-            done.callback((session, details))
-
-    @comp.on_leave
-    def _left(session, details):
-        # the router ABORTed/denied the session before (or without) a join: surface the
-        # actual reason (e.g. "wamp.error.not_authorized" + message) to the caller
-        if not done.called:
-            done.errback(RuntimeError(u'{}: {}'.format(
-                getattr(details, 'reason', None), getattr(details, 'message', None))))
-
-    @comp.on_disconnect
-    def _disconnected(session, was_clean=False):
-        if not done.called:
-            done.errback(RuntimeError('disconnected before join (authentication refused)'))
-
+    done = _wire_matrix_done(comp)
     start_d = comp.start(reactor)
     start_d.addErrback(lambda f: done.errback(f) if not done.called else None)
     return comp, done
