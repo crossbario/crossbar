@@ -149,6 +149,28 @@ unaffected.
 Channel binding requires **autobahn >= 26.11.2** on both ends (the version
 that produces and consumes ``tls-exporter``).
 
+.. admonition:: Recommended secure configuration (node admins)
+
+    For a hardened deployment, set ``channel_binding: "required"`` under
+    ``auth.cryptosign`` **and** keep the default **TLS 1.3-only** listening
+    endpoints (do not lower ``min_version`` to ``"1.2"`` unless you must support
+    autobahn/asyncio clients, which can only channel-bind on TLS 1.2). This
+    binds every WAMP-Cryptosign session to its TLS channel with ``tls-exporter``
+    (RFC 9266) and denies any session that is not channel bound. Router-to-router
+    links (``rlink``) already require TLS 1.3 and bind with ``tls-exporter``, so
+    they are covered by this configuration on both the single-node and the
+    router-to-router path.
+
+.. note::
+
+    **Certificate-chain (``trustroots``) authentication is currently disabled.**
+    WAMP-Cryptosign on a realm configured with ``trustroots`` (deriving a
+    delegate identity from a client-supplied EIP712 certificate chain) fails
+    closed and denies, because the chain is not yet cryptographically verified
+    (``GHSA-m8p5-v7vp-629p``). Use ``principals`` (static) or a dynamic
+    authenticator instead until full chain verification ships. ``principals``
+    was never affected.
+
 .. warning::
 
     **Interoperability break.** A Crossbar.io router on TLS 1.3 uses
