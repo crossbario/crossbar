@@ -91,9 +91,12 @@ class TestScramHelloWithoutAuthextra(unittest.TestCase):
 
 class TestCryptosignCertificateChainShape(unittest.TestCase):
     def test_chain_not_delegate_then_authority_is_denied(self):
-        # The trustroot check reads the delegate certificate (first) and the root CA
-        # certificate (last) of the client's chain. A chain of another shape failed
-        # with AttributeError; it is now denied explicitly.
+        # The #2396 concern was that a client certificate chain of an unexpected shape
+        # reached code that read the delegate (first) and root CA (last) certificate and
+        # failed with AttributeError. As of GHSA-m8p5-v7vp-629p the whole trustroots
+        # certificate-chain path fails closed: any such chain is denied before the shape
+        # is inspected, so the AttributeError can no longer occur. A reversed chain is
+        # still denied (the point of this test); the message is now the fail-closed one.
         from xbr import EIP712AuthorityCertificate, EIP712DelegateCertificate
 
         from crossbar.router.auth import cryptosign
@@ -113,4 +116,4 @@ class TestCryptosignCertificateChainShape(unittest.TestCase):
         with mock.patch.object(cryptosign, "parse_certificate_chain", return_value=chain):
             res = pending.hello("realm1", HelloDetails(authmethods=["cryptosign"], authextra=authextra))
         self.assertIsInstance(res, Deny)
-        self.assertIn("certificate chain", res.message)
+        self.assertIn("GHSA-m8p5-v7vp-629p", res.message)

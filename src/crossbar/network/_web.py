@@ -54,7 +54,11 @@ _USERNAME_PAT_STR = None
 app = SiteFlask(__name__)
 app.secret_key = str(uuid.uuid4())
 
-app.config["DEBUG"] = True
+# Secure default: never ship with Flask debug mode on (GHSA-wg77-wwvp-h2pp, CWE-489).
+# The __main__ entry point below re-enables it on demand via the --debug flag (off by
+# default). Note the app is served through a plain WSGI container (Twisted WSGIResource),
+# which never mounts the Werkzeug interactive debugger console regardless of this flag.
+app.config["DEBUG"] = False
 app.config["WEBSITE_URL"] = "http://localhost:8090"
 # app.config['WEBSITE_URL'] = 'https://xbr.network'
 app.config["MAILGUN"] = MailGateway(
