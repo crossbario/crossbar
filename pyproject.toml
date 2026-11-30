@@ -161,6 +161,12 @@ dev = [
     "pip-licenses>=3.5.3",
     "pandoc>=2.1",
     "nbsphinx>=0.8.8",
+    # pyzmq is pulled in (dev/docs only) via nbsphinx -> jupyter-client. pyzmq 27.3.0
+    # (2026-11-04) dropped its PyPy 3.11 cp-abi `pp73` wheel and ships `pp80` (PyPy 8)
+    # instead; we pin PyPy 3.11.15 (pp73), so on PyPy 27.3.0 has no matching wheel and
+    # source-builds (which fails in the network-less CI builder). Cap to the last pp73
+    # release on PyPy only; CPython keeps the latest. Remove when the fleet moves to PyPy 8.
+    "pyzmq<27.3.0; platform_python_implementation == 'PyPy'",
     "sphinx-autodoc-typehints>=1.17.0",
     "jinja2>=3.1.2",
     "humanize>=4.0.0",
