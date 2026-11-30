@@ -12,7 +12,6 @@ from typing import Any, Dict, Optional, Union
 
 import nacl
 import txaio
-import web3
 from autobahn import util
 from autobahn.util import hlid, hltype, hlval
 from autobahn.wamp.exception import ApplicationError
@@ -21,7 +20,7 @@ from autobahn.wamp.types import Accept, Challenge, Deny, HelloDetails, Transport
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 from twisted.internet.defer import Deferred
-from xbr import EIP712AuthorityCertificate, EIP712DelegateCertificate, parse_certificate_chain
+from xbr import EIP712AuthorityCertificate, parse_certificate_chain
 
 from crossbar.interfaces import IPendingAuth, IRealmContainer
 from crossbar.router.auth.pending import PendingAuth
@@ -238,47 +237,20 @@ class PendingAuthCryptosign(PendingAuth):
             # use trustroots configured (if trustroots are indeed configured and the client provided
             # a certificate chain to verify)
             if client_certificates and realm in self._realms_to_trustroots:
-                # the chain is the delegate certificate, then authority certificates up to the root CA
-                delegate_cert = client_certificates[0]
-                root_cert = client_certificates[-1]
-                if not isinstance(delegate_cert, EIP712DelegateCertificate) or not isinstance(
-                    root_cert, EIP712AuthorityCertificate
-                ):
-                    return Deny(
-                        message="certificate chain provided by client must start with a delegate certificate "
-                        "and end with an authority certificate"
-                    )
-
-                # root CA configured as trustroot for realm
-                root_ca_cert = self._realms_to_trustroots[realm]
-
-                if client_trustroot != web3.Web3.toChecksumAddress(root_ca_cert.issuer):
-                    return Deny(
-                        message='trustroot {} provided by client for realm "{}" does not match '
-                        "root CA with issuer {} configured for that realm".format(
-                            client_trustroot, realm, web3.Web3.toChecksumAddress(root_ca_cert.issuer)
-                        )
-                    )
-
-                # trustroot to consider is the issuer of the last certificate (the root CA cert) in
-                # the certificate chain provided by the client
-                trustroot = root_cert.issuer
-                if trustroot != root_ca_cert.issuer:
-                    return Deny(
-                        message="trustroot {} provided by client in last certificate of certificate chain does not match "
-                        'root CA with issuer {} configured for realm "{}"'.format(
-                            web3.Web3.toChecksumAddress(trustroot),
-                            realm,
-                            web3.Web3.toChecksumAddress(root_ca_cert.issuer),
-                        )
-                    )
-
-                principal = {
-                    # use delegate address as synthetic authid
-                    "authid": web3.Web3.toChecksumAddress(delegate_cert.delegate),
-                    # FIXME: the authrole somehow needs to be configurable
-                    "role": "user",
-                }
+                # SECURITY (GHSA-m8p5-v7vp-629p, CWE-290/295/347): the certificate chain below is
+                # NOT cryptographically verified - the per-certificate signatures (`cc_sig`) are
+                # dropped, xbr.parse_certificate_chain()'s chain-rule checks are disabled, and the
+                # delegate certificate's `csPubKey` is never bound to `authextra.pubkey`. Deriving an
+                # identity from it lets any client authenticate as any delegate address. Until the
+                # chain is actually verified (EIP712 signature + chain-to-root checks in xbr, plus
+                # binding csPubKey to the proven key - tracked for a later release), fail closed:
+                # refuse trustroots certificate-chain authentication rather than trust an unverified
+                # chain. Channel binding does not mitigate this: the client legitimately proves its
+                # own key; the forgery is in the identity the unverified chain claims for that key.
+                return Deny(
+                    message="trustroots certificate-chain authentication is disabled pending full "
+                    "certificate-chain verification (GHSA-m8p5-v7vp-629p)"
+                )
 
             # use static principal database from configuration
             elif "principals" in self._config:
