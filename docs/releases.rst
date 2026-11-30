@@ -5,6 +5,13 @@ This page provides links to release artifacts for each version of Crossbar.io.
 
 For detailed changelog entries, see :doc:`changelog`.
 
+26.11.1
+-------
+
+* `GitHub Release <https://github.com/crossbario/crossbar/releases/tag/v26_11_1>`__
+* `PyPI Package <https://pypi.org/project/crossbar/26.11.1/>`__
+* `Documentation <https://crossbario.readthedocs.io/en/v26.11.1/>`__
+
 26.10.1
 -------
 
