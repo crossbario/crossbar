@@ -61,7 +61,14 @@ export UV_CACHE_DIR := './.uv-cache'
 VENV_DIR := './.venvs'
 
 # Define a justfile-local variable for our environments.
-ENVS := 'cpy314 cpy313 cpy312 cpy311 pypy311'
+# Supported Python environments for the full dev/test loop = CPython 3.12-3.15.
+# pypy312 is NOT in this default set: the full suite exercises the database /
+# edge / master / network features (the `crossbar[db]` extra -> cfxdb -> NumPy,
+# which has no PyPy 3.12 wheel). The community/standalone router itself runs on
+# PyPy 3.12 NumPy-free (crossbario/crossbar#2429); pypy312 is kept in `_get-spec`
+# for a NumPy-free community smoke (`just test-community pypy312` / base install).
+# Part of the fleet-wide Python 3.12 + CPython 3.15 move (fleet#37).
+ENVS := 'cpy315 cpy314 cpy313 cpy312'
 
 # -----------------------------------------------------------------------------
 # -- Helper recipes
@@ -72,13 +79,11 @@ _get-spec short_name:
     #!/usr/bin/env bash
     set -e
     case {{short_name}} in
+        cpy315)  echo "cpython-3.15";;
         cpy314)  echo "cpython-3.14";;
         cpy313)  echo "cpython-3.13";;
         cpy312)  echo "cpython-3.12";;
-        cpy311)  echo "cpython-3.11";;
-        cpy310)  echo "cpython-3.10";;
-        pypy311) echo "pypy-3.11.15";;  # PyPy 7.3.23 = last pp73 ABI; pinned on purpose (PyPy 8.0 = new pp80 ABI)
-        pypy310) echo "pypy-3.10";;
+        pypy312) echo "pypy-3.12.15";;  # PyPy 8.0.1 = pp80 ABI; pinned on purpose ("3.12.15" alone does not disambiguate 8.0/pp80 vs 8.1/pp81). Community-router smoke only -- see ENVS note (#2429)
         *)       echo "Unknown environment: {{short_name}}" >&2; exit 1;;
     esac
 
@@ -413,7 +418,7 @@ install-dev venv="": (create venv)
 
 # This is what a `uv sync --frozen` deployment gets; CI tests it in the test-locked job (#2388).
 # `install-dev` instead resolves fresh from pyproject.toml (latest releases within the bounds).
-# Install this package (editable) and the dev dependencies EXACTLY as pinned in uv.lock (usage: `just install-dev-locked cpy311`)
+# Install this package (editable) and the dev dependencies EXACTLY as pinned in uv.lock (usage: `just install-dev-locked cpy312`)
 install-dev-locked venv="": (create venv)
     #!/usr/bin/env bash
     set -e
@@ -429,7 +434,7 @@ install-dev-locked venv="": (create venv)
     UV_PROJECT_ENVIRONMENT="${VENV_PATH}" uv sync --frozen --extra dev --python "${VENV_PYTHON}"
 
 # The project itself is left out (the test recipes reinstall crossbar non-editable), extra packages are allowed.
-# Check that the third-party packages in a venv are exactly the ones pinned in uv.lock (usage: `just check-locked cpy311`)
+# Check that the third-party packages in a venv are exactly the ones pinned in uv.lock (usage: `just check-locked cpy312`)
 check-locked venv="":
     #!/usr/bin/env bash
     set -e
@@ -962,12 +967,12 @@ clean-build:
 # crossbar follows the latest stable releases of its dependencies: every package is re-resolved
 # to the newest version within the lower and upper bounds declared in pyproject.toml (#2388).
 # Without --upgrade, `uv lock` keeps every existing pin that still fits, and the lock goes stale.
-# Upgrade uv.lock to the latest stable releases allowed by the bounds in pyproject.toml (Python 3.11 for widest compatibility)
+# Upgrade uv.lock to the latest stable releases allowed by the bounds in pyproject.toml (Python 3.12 = lowest supported)
 update-uvlock:
     #!/usr/bin/env bash
     set -e
-    echo "==> Upgrading uv.lock to the latest releases allowed by pyproject.toml, for Python 3.11+ (lowest supported version)..."
-    uv lock --upgrade --python 3.11
+    echo "==> Upgrading uv.lock to the latest releases allowed by pyproject.toml, for Python 3.12+ (lowest supported version)..."
+    uv lock --upgrade --python 3.12
     echo ""
     echo "==> uv.lock updated successfully!"
     echo ""
@@ -2171,7 +2176,7 @@ test-integration-ab-examples venv="" ab_python_path="":
         echo ""
         echo "Please specify the path to autobahn-python:"
         echo "  1. Set environment variable: export AB_PYTHON_PATH=/path/to/autobahn-python"
-        echo "  2. Pass as argument: just test-integration-ab-examples cpy311 /path/to/autobahn-python"
+        echo "  2. Pass as argument: just test-integration-ab-examples cpy312 /path/to/autobahn-python"
         echo "  3. Clone as sibling: git clone https://github.com/crossbario/autobahn-python.git ../autobahn-python"
         exit 1
     fi
@@ -2342,7 +2347,7 @@ publish-pypi venv="" tag="": (install-build-tools venv)
     TAG="{{ tag }}"
     if [ -z "${TAG}" ]; then
         echo "Error: Please specify a tag to publish"
-        echo "Usage: just publish-pypi cpy311 v24.1.1"
+        echo "Usage: just publish-pypi cpy312 v26.12.1"
         exit 1
     fi
     echo "==> Publishing ${TAG} to PyPI..."

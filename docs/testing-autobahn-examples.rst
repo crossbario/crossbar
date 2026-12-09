@@ -22,7 +22,7 @@ To run the integration tests locally:
 
    # From the crossbar repository
    cd ~/work/wamp/crossbar
-   just test-integration-ab-examples cpy311
+   just test-integration-ab-examples cpy312
 
 **Requirements:**
 
@@ -39,20 +39,20 @@ To run the integration tests locally:
       git clone https://github.com/crossbario/autobahn-python.git
       git clone https://github.com/crossbario/crossbar.git
       cd crossbar
-      just test-integration-ab-examples cpy311
+      just test-integration-ab-examples cpy312
 
 2. **Environment variable**:
 
    .. code-block:: bash
 
       export AB_PYTHON_PATH=/path/to/autobahn-python
-      just test-integration-ab-examples cpy311
+      just test-integration-ab-examples cpy312
 
 3. **Recipe parameter**:
 
    .. code-block:: bash
 
-      just test-integration-ab-examples cpy311 /path/to/autobahn-python
+      just test-integration-ab-examples cpy312 /path/to/autobahn-python
 
 Test Output
 ~~~~~~~~~~~
@@ -64,7 +64,7 @@ The test provides comprehensive pass/fail output with detailed categorization:
    ========================================================================
    Crossbar Integration Test: Autobahn|Python Examples
    ========================================================================
-   Crossbar venv: cpy311
+   Crossbar venv: cpy312
    Autobahn|Python path: /home/user/work/wamp/autobahn-python
 
    ✓ Found run-all-examples.py and router configuration
@@ -353,7 +353,7 @@ For GitHub Actions workflows, the test can be configured with:
    - name: Run integration tests
      run: |
        export AB_PYTHON_PATH=${{ github.workspace }}/autobahn-python
-       just test-integration-ab-examples cpy311
+       just test-integration-ab-examples cpy312
 
 Alternatively, use the default sibling directory layout:
 
@@ -373,7 +373,7 @@ Alternatively, use the default sibling directory layout:
 
    - name: Run integration tests
      working-directory: crossbar
-     run: just test-integration-ab-examples cpy311
+     run: just test-integration-ab-examples cpy312
 
 Benefits for Users
 ------------------

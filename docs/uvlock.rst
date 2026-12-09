@@ -164,7 +164,7 @@ To upgrade the lock file to the latest releases allowed by ``pyproject.toml``:
 
    just update-uvlock
 
-This runs ``uv lock --upgrade --python 3.11``: every package is re-resolved to its
+This runs ``uv lock --upgrade --python 3.12``: every package is re-resolved to its
 newest release within the lower and upper bounds declared in ``pyproject.toml``,
 for the lowest supported Python version. Then it displays an analysis of the
 updated lock file.
@@ -189,7 +189,7 @@ Update ``uv.lock`` when:
 
 The update process:
 
-1. Resolves all dependencies for Python 3.11+
+1. Resolves all dependencies for Python 3.12+
 2. Captures exact versions in ``uv.lock``
 3. Displays analysis summary
 4. Commit the updated ``uv.lock`` to Git
@@ -329,7 +329,7 @@ lockfile is resolved. The canonical way we refresh ``uv.lock`` remains:
    just update-uvlock
 
 which upgrades every package to its latest allowed release, resolved for the lowest
-supported Python (3.11) for widest compatibility. When in doubt (for example, to
+supported Python (3.12) for widest compatibility. When in doubt (for example, to
 reconcile several Dependabot PRs at once) re-run ``just update-uvlock`` locally,
 run the tests, and commit the result.
 
