@@ -5,6 +5,12 @@
 Changelog
 =========
 
+26.12.1
+-------
+
+* new: NumPy, cfxdb and the database/persistence + edge/master/network features are now an **optional** install, moved to a ``crossbar[db]`` extra. The community/standalone WAMP router — routing, authentication, WebSocket/RawSocket, the memory and **file**-backed cookie stores, and in-memory event history + call queue — needs none of them and runs **NumPy-free**, so a base ``pip install crossbar`` now installs and runs on **PyPy 3.12**, for which NumPy ships no wheel (`numpy/numpy#33613 <https://github.com/numpy/numpy/issues/33613>`_). Install ``crossbar[db]`` (CPython) to enable the LMDB database-backed cookie store, the persistent cfxdb realm store (event history + call queue), and the edge / master / network personalities (XBR market maker, CFC management realm, XBR network node). ``router/cookiestore.py`` now imports NumPy and cfxdb lazily and fails loud with an actionable *"install crossbar[db]"* error when ``cookie.store.type = "database"`` is configured without the extra, instead of an import-time failure or silent fallback. This builds on zlmdb and xbr becoming NumPy-optional (crossbario/zlmdb#224, crossbario/wamp-xbr#238), which stay in the base install because they are NumPy-free (`#2429 <https://github.com/crossbario/crossbar/issues/2429>`_)
+* other: runtime support moves to **Python 3.12+** — ``requires-python>=3.12``, trove classifiers ``-3.11 +3.15``, bump to 26.12.1.dev1. The last release supporting CPython 3.11 / PyPy 3.11 is the 26.11.x line. Part of the fleet-wide Python 3.12 + CPython 3.15 propagation (crossbario/autobahn-crossbar-fleet#37; mirrors autobahn-python #1963, zlmdb #221, cfxdb #161, wamp-xbr #238) (`#2429 <https://github.com/crossbario/crossbar/issues/2429>`_)
+
 26.11.1
 -------
 

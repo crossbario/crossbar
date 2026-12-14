@@ -13,7 +13,6 @@ from http import cookies as http_cookies
 from pprint import pformat
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import numpy as np
 import txaio
 import zlmdb
 
@@ -23,7 +22,6 @@ from autobahn.util import hlid, hltype, hlval
 from autobahn.wamp.interfaces import ISession
 
 # from crossbar.router.protocol import WampWebSocketServerProtocol
-from cfxdb import cookiestore
 from txaio import make_logger, time_ns
 
 from crossbar._util import lmdb_engine_version
@@ -34,6 +32,33 @@ __all__ = (
     "CookieStoreFileBacked",
     "CookieStoreDatabaseBacked",
 )
+
+
+def _require_db():
+    """
+    Import the optional database stack (NumPy and the cfxdb cookie-store schema)
+    needed by the database-backed cookie store.
+
+    These ship with the ``crossbar[db]`` extra -- cfxdb requires NumPy, which has
+    no PyPy 3.12 wheel (numpy/numpy#33613) -- so they are imported lazily here
+    instead of at module import. That keeps the community router (which uses only
+    the memory/file cookie stores) free of NumPy/cfxdb and installable on
+    PyPy 3.12. Fail loud with an actionable error if the extra is not installed,
+    rather than a bare ``ImportError`` at module import or a silent fallback.
+    See crossbario/crossbar#2429.
+
+    :return: A pair ``(numpy_module, cfxdb_cookiestore_module)``.
+    """
+    try:
+        import numpy as np
+        from cfxdb import cookiestore as cfxdb_cookiestore
+    except ImportError as e:
+        raise RuntimeError(
+            "the database-backed cookie store (cookie.store.type = 'database') requires the "
+            "'crossbar[db]' feature set (cfxdb + NumPy), which is not installed; "
+            "install it with: pip install crossbar[db]"
+        ) from e
+    return np, cfxdb_cookiestore
 
 
 class CookieStore(object):
@@ -476,6 +501,13 @@ class CookieStoreDatabaseBacked(CookieStore):
         )
         CookieStore.__init__(self, config)
 
+        # NumPy and the cfxdb cookie-store schema are optional (crossbar[db]);
+        # import them lazily and fail loud if the extra is missing. ``np`` is
+        # stashed for create() (which stamps cookie.created as datetime64).
+        np, cookiestore = _require_db()
+        self._np = np
+        self._cfxdb_cookiestore = cookiestore
+
         maxsize = config["store"].get("maxsize", 1024 * 2**20)
         assert isinstance(maxsize, int), "maxsize must be an int, was {}".format(type(maxsize))
         # allow maxsize 128kiB to 128GiB
@@ -538,9 +570,9 @@ class CookieStoreDatabaseBacked(CookieStore):
         :return: A pair with Cookie value (ID, ``cbtid``) and complete Cookie HTTP header value.
         """
         # create new cookie
-        cookie = cookiestore.Cookie()
+        cookie = self._cfxdb_cookiestore.Cookie()
         cookie.oid = uuid.uuid4()
-        cookie.created = np.datetime64(time_ns(), "ns")
+        cookie.created = self._np.datetime64(time_ns(), "ns")
         cookie.max_age = self._cookie_max_age
         cookie.name = self._cookie_id_field
         cookie.value = util.newid(self._cookie_id_field_length)

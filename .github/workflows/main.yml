@@ -45,8 +45,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      - name: Set up Python 3.11
-        run: uv python install 3.11
+      - name: Set up Python 3.12
+        run: uv python install 3.12
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
@@ -56,11 +56,11 @@ jobs:
 
       - name: Create venv and install dev dependencies
         run: |
-          just create cpy311
-          just install-dev cpy311
+          just create cpy312
+          just install-dev cpy312
 
       - name: Run code quality checks
-        run: just check cpy311
+        run: just check cpy312
 
   test:
     name: Unit Tests (Python ${{ matrix.python-version }})
@@ -77,17 +77,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # CPython 3.12-3.15. This job runs the FULL suite, which exercises the
+        # database / edge / master / network features (the crossbar[db] extra ->
+        # cfxdb -> NumPy), so it is CPython-only: NumPy has no PyPy 3.12 wheel.
+        # The community/standalone router runs NumPy-free on PyPy 3.12
+        # (crossbario/crossbar#2429); a dedicated community-only pypy312 leg (base
+        # install, no [db]) is tracked as a follow-up to #2429 -- it needs the
+        # suite split into community vs. db/edge subsets.
         include:
-          - python-version: '3.11'
-            venv-name: cpy311
           - python-version: '3.12'
             venv-name: cpy312
           - python-version: '3.13'
             venv-name: cpy313
           - python-version: '3.14'
             venv-name: cpy314
-          - python-version: 'pypy3.11.15'  # pinned: see justfile (pp73 ABI)
-            venv-name: pypy311
+          - python-version: '3.15'
+            venv-name: cpy315
 
     steps:
       - name: Checkout code
@@ -129,8 +134,7 @@ jobs:
 
   # The test job above resolves fresh from pyproject.toml (latest releases within the bounds).
   # This job tests what a `uv sync --frozen` deployment gets: the exact versions in uv.lock (#2388).
-  # It runs on the lowest supported CPython (the lock is resolved for 3.11) and on PyPy (which
-  # locks some packages differently, e.g. cbor2).
+  # It runs on the lowest supported CPython (the lock is resolved for 3.12).
   test-locked:
     name: Unit Tests from uv.lock (Python ${{ matrix.python-version }})
     needs: [identifiers]
@@ -146,11 +150,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Lowest supported CPython (the lock is resolved for 3.12). PyPy dropped:
+        # the locked install is the full feature set (crossbar[db] -> cfxdb ->
+        # NumPy), which is CPython-only. NOTE: uv.lock must be regenerated for the
+        # 26.12.1 train (zlmdb/cfxdb/xbr 26.12.1) before this job is green --
+        # that happens at release time, once those siblings are on PyPI (#2429).
         include:
-          - python-version: '3.11'
-            venv-name: cpy311
-          - python-version: 'pypy3.11.15'  # pinned: see justfile (pp73 ABI)
-            venv-name: pypy311
+          - python-version: '3.12'
+            venv-name: cpy312
 
     steps:
       - name: Checkout code
@@ -206,19 +213,19 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      - name: Set up Python 3.11
-        run: uv python install 3.11
+      - name: Set up Python 3.12
+        run: uv python install 3.12
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: Create venv and install dependencies
         run: |
-          just create cpy311
-          just install-dev cpy311
+          just create cpy312
+          just install-dev cpy312
 
       - name: Run functional tests
-        run: just test-functional cpy311
+        run: just test-functional cpy312
 
   test-integration:
     name: Integration Tests (Python ${{ matrix.python-version }})
@@ -235,17 +242,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # CPython 3.12-3.15. Integration tests exercise the database / edge /
+        # master / network features (crossbar[db] -> cfxdb -> NumPy), so this job
+        # is CPython-only; see the Unit Tests matrix note and crossbario/crossbar#2429.
         include:
-          - python-version: '3.11'
-            venv-name: cpy311
           - python-version: '3.12'
             venv-name: cpy312
           - python-version: '3.13'
             venv-name: cpy313
           - python-version: '3.14'
             venv-name: cpy314
-          - python-version: 'pypy3.11.15'  # pinned: see justfile (pp73 ABI)
-            venv-name: pypy311
+          - python-version: '3.15'
+            venv-name: cpy315
 
     steps:
       - name: Checkout code
@@ -302,22 +310,22 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      - name: Set up Python 3.11
-        run: uv python install 3.11
+      - name: Set up Python 3.12
+        run: uv python install 3.12
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: Create venv and install dev dependencies
         run: |
-          just create cpy311
-          just install-dev cpy311
+          just create cpy312
+          just install-dev cpy312
 
       - name: Build documentation
-        run: just docs cpy311
+        run: just docs cpy312
 
       - name: Check documentation
-        run: just docs-check cpy311
+        run: just docs-check cpy312
 
   build:
     name: Build Distribution Packages
@@ -333,23 +341,23 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      - name: Set up Python 3.11
-        run: uv python install 3.11
+      - name: Set up Python 3.12
+        run: uv python install 3.12
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: Create venv and install build tools
         run: |
-          just create cpy311
-          just install-build-tools cpy311
+          just create cpy312
+          just install-build-tools cpy312
 
       # Stamped into _version.py by `just dist` (inject-build-id.py), shown by `crossbar version` (#2231)
       - name: Set build ID
         run: echo "CROSSBAR_BUILD_ID=$(date -u +%Y%m%d)-$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
 
       - name: Build distribution packages
-        run: just dist cpy311
+        run: just dist cpy312
 
       - name: Check build ID in packages
         run: |
@@ -358,7 +366,7 @@ jobs:
           tar -xzOf dist/crossbar-*.tar.gz --wildcards '*/src/crossbar/_version.py' | grep -F "__build__ = \"${CROSSBAR_BUILD_ID}\""
 
       - name: Verify packages
-        run: just verify-dist cpy311
+        run: just verify-dist cpy312
 
       - name: List built packages
         run: |
