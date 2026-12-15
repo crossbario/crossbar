@@ -337,6 +337,11 @@ jobs:
   build:
     name: Build Distribution Packages
     needs: [identifiers, check, test, test-locked, docs]
+    # test-locked is release-gated (skipped on PRs); dist packaging (twine check +
+    # wheel/sdist content verify, no PyPI) must still run per-PR. Run whenever no
+    # dependency FAILED/was cancelled - a merely-skipped need (test-locked on a PR)
+    # must not drag this job into a skip.
+    if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
 
     steps:
