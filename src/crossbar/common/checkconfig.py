@@ -804,9 +804,12 @@ def check_transport_auth(personality, auth, ignore=[], checks=None):
         "tls": check_transport_auth_tls,
         "cookie": check_transport_auth_cookie,
         "cryptosign": check_transport_auth_cryptosign,
+        # cryptosign2 shares the cryptosign config shape (type/channel_binding/principals/trustroots)
+        "cryptosign2": check_transport_auth_cryptosign,
         "scram": check_transport_auth_scram,
         # FIXME: these are actually not the same as corresponding non-proxied configuration items
         "cryptosign-proxy": check_transport_auth_cryptosign,
+        "cryptosign2-proxy": check_transport_auth_cryptosign,
         "anonymous-proxy": check_transport_auth_anonymous,
     }
     for k in auth:

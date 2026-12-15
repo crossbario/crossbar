@@ -24,6 +24,8 @@ AUTHMETHODS = set(
         "tls",
         "cryptosign",
         "cryptosign-proxy",
+        "cryptosign2",
+        "cryptosign2-proxy",
         "cookie",
         "anonymous",
         "anonymous-proxy",
@@ -69,9 +71,16 @@ __all__ = [
 if HAS_CRYPTOSIGN:
     from crossbar.router.auth.cryptosign import PendingAuthCryptosign  # noqa
     from crossbar.router.auth.cryptosign import PendingAuthCryptosignProxy  # noqa
+    from crossbar.router.auth.cryptosign import PendingAuthCryptosign2  # noqa
+    from crossbar.router.auth.cryptosign import PendingAuthCryptosign2Proxy  # noqa
 
     __all__.append("PendingAuthCryptosign")
     __all__.append("PendingAuthCryptosignProxy")
+    __all__.append("PendingAuthCryptosign2")
+    __all__.append("PendingAuthCryptosign2Proxy")
     AUTHMETHOD_MAP["cryptosign"] = PendingAuthCryptosign
     AUTHMETHOD_MAP["cryptosign-proxy"] = PendingAuthCryptosignProxy
+    AUTHMETHOD_MAP["cryptosign2"] = PendingAuthCryptosign2
+    AUTHMETHOD_MAP["cryptosign2-proxy"] = PendingAuthCryptosign2Proxy
     AUTHMETHOD_PROXY_MAP["cryptosign-proxy"] = PendingAuthCryptosignProxy
+    AUTHMETHOD_PROXY_MAP["cryptosign2-proxy"] = PendingAuthCryptosign2Proxy

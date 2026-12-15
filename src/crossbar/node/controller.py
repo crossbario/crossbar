@@ -490,6 +490,61 @@ class NodeController(NativeProcess):
         return self._node.secmod[1].sign_challenge(challenge, channel_id_raw, channel_id_type)
 
     @wamp.register(None)
+    def sign_cryptosign2(self, transcript: Dict[str, Any], details: CallDetails):
+        """
+        Produce the WAMP-cryptosign2 ROUTER proof: sign ``SHA-256`` of the
+        ROUTER-labeled transcript with the node Ed25519 key.
+
+        Unlike :meth:`sign` (the unrestricted, arbitrary-bytes signer used by the
+        legacy cryptosign handler), this is **oracle-free by construction**: the
+        signing label is forced to the router direction, the router public key and
+        the authmethod are filled in here from the node's own key, and the digest
+        is computed from the structured transcript fields. The node key can thus
+        never be coerced into signing caller-chosen opaque bytes, nor into
+        producing a client-direction (reflectable) signature. See
+        GHSA-c6c2-36h5-gwm3 / wamp-proto#585.
+
+        :param transcript: caller-supplied transcript fields (``channel_binding``,
+            ``channel_id``, ``pubkey_client``, ``nonce_router``, ``nonce_client``,
+            and optional ``realm``/``authid``/``authrole``). ``pubkey_router`` and
+            ``authmethod`` are set here from the node's own key / the fixed method
+            and are not taken from the caller.
+        """
+        from autobahn.wamp.cryptosign import (
+            CRYPTOSIGN2_LABEL_ROUTER,
+            cryptosign2_digest,
+        )
+
+        # only the trusted/structured fields are forwarded to the transcript - the
+        # router key, label and method are forced, never taken from the caller
+        fields = dict(
+            channel_binding=transcript.get("channel_binding"),
+            channel_id=transcript.get("channel_id"),
+            pubkey_router=self._node.secmod[1].public_key(binary=True),
+            pubkey_client=transcript["pubkey_client"],
+            nonce_router=transcript["nonce_router"],
+            nonce_client=transcript["nonce_client"],
+            authmethod="cryptosign2",
+            realm=transcript.get("realm"),
+            authid=transcript.get("authid"),
+            authrole=transcript.get("authrole"),
+        )
+
+        self.log.info(
+            '{func}: signing cryptosign2 router proof for realm="{realm}", '
+            'session={session}, authid="{authid}", authrole="{authrole}"',
+            realm=hlval(self.realm),
+            session=hlid(details.caller),
+            authid=hlid(details.caller_authid),
+            authrole=hlid(details.caller_authrole),
+            func=hltype(self.sign_cryptosign2),
+        )
+
+        # key 1 is the WAMP-Cryptosign node key
+        digest = cryptosign2_digest(CRYPTOSIGN2_LABEL_ROUTER, **fields)
+        return self._node.secmod[1].sign(digest)
+
+    @wamp.register(None)
     def get_public_key(self, details: CallDetails):
         """
 
