@@ -8,7 +8,7 @@ import os
 import signal
 import sys
 from importlib.resources import files
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import jinja2
 from autobahn import wamp
@@ -408,6 +408,24 @@ class WorkerController(NativeProcess):
             "crossbar.sign_challenge", challenge.method, challenge.extra, channel_id, channel_id_type
         )
         self.log.info("{func}(): {result}", func=hltype(self.sign_challenge), result=result)
+        return result
+
+    @inlineCallbacks
+    def sign_cryptosign2_client(self, transcript: Dict[str, Any]):
+        """
+        Call into node controller (over secure controller-worker pipe) to produce
+        the WAMP-cryptosign2 CLIENT proof with the node key (used by the rlink
+        connecting side). The node forces the client label + its own client pubkey,
+        so this is oracle-free by construction (see
+        :meth:`crossbar.node.controller.NodeController.sign_cryptosign2_client`).
+
+        :param transcript: the structured transcript fields (``channel_binding``,
+            ``channel_id``, ``pubkey_router``, ``nonce_router``, ``nonce_client``).
+        :return: the 64-byte detached Ed25519 signature over the CLIENT-labeled digest.
+        """
+        self.log.info("{func}() ...", func=hltype(self.sign_cryptosign2_client))
+        result = yield self.call("crossbar.sign_cryptosign2_client", transcript)
+        self.log.info("{func}(): {result}", func=hltype(self.sign_cryptosign2_client), result=result)
         return result
 
     @inlineCallbacks
