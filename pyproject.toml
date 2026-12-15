@@ -54,8 +54,12 @@ dependencies = [
     # crossbario/wamp-xbr#238), so they stay in the base install and keep it
     # installable/importable on PyPy 3.12. cfxdb (which hard-requires NumPy) and
     # NumPy itself moved to the `db` extra below -- see crossbario/crossbar#2429.
-    "zlmdb>=26.12.1",
-    "xbr>=26.12.1",
+    # dev-accepting intra-fleet floors (>=X.dev0): a coordinated-train sibling is a dev build
+    # (26.12.1.dev1), which does NOT satisfy a plain ">=26.12.1" floor (PEP440: dev < final), so
+    # cross-repo source installs break during the train. ">=26.12.1.dev0" is satisfied by the dev
+    # builds AND the final release AND later patches (crossbario/crossbar#2433).
+    "zlmdb>=26.12.1.dev0",
+    "xbr>=26.12.1.dev0",
 
     # Twisted ecosystem
     # twisted >=26.10.0: 7 advisories fixed, among them HTTP/2 Rapid Reset (CVE-2023-44487)
@@ -166,8 +170,9 @@ dependencies = [
 # in-memory event history/call queue) needs none of these and runs NumPy-free.
 # cfxdb transitively carries the web3/eth-* stack used by XBR.
 db = [
-    "cfxdb>=26.12.1",
-    "zlmdb[numpy]>=26.12.1",
+    # dev-accepting intra-fleet floors (>=X.dev0) - see the note on the base deps above (#2433)
+    "cfxdb>=26.12.1.dev0",
+    "zlmdb[numpy]>=26.12.1.dev0",
     "numpy>=1.24.1",
 ]
 

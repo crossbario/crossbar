@@ -57,7 +57,7 @@ jobs:
       - name: Create venv and install dev dependencies
         run: |
           just create cpy312
-          just install-dev cpy312
+          just install-dev-master cpy312
 
       - name: Run code quality checks
         run: just check cpy312
@@ -112,7 +112,7 @@ jobs:
       - name: Create venv and install dependencies
         run: |
           just create ${{ matrix.venv-name }}
-          just install-dev ${{ matrix.venv-name }}
+          just install-dev-master ${{ matrix.venv-name }}
 
       - name: Run unit tests (trial)
         run: just test-trial ${{ matrix.venv-name }}
@@ -139,6 +139,13 @@ jobs:
     name: Unit Tests from uv.lock (Python ${{ matrix.python-version }})
     needs: [identifiers]
     runs-on: ubuntu-24.04
+
+    # mode (i) release gate (#2433): a from-lockfile install pins the exact published sibling
+    # versions, which cannot resolve during a coordinated release train (uv.lock references the
+    # in-flight 26.12.1 siblings not yet on PyPI). Run it only in release contexts (version tags
+    # or manual dispatch), NOT on every PR, so the per-PR signal is the mode (ii) sibling-master
+    # install (install-dev-master) instead.
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
 
     env:
       BASE_REPO: ${{ needs.identifiers.outputs.base_repo }}
@@ -222,7 +229,7 @@ jobs:
       - name: Create venv and install dependencies
         run: |
           just create cpy312
-          just install-dev cpy312
+          just install-dev-master cpy312
 
       - name: Run functional tests
         run: just test-functional cpy312
@@ -279,7 +286,7 @@ jobs:
       - name: Create venv and install dependencies
         run: |
           just create ${{ matrix.venv-name }}
-          just install-dev ${{ matrix.venv-name }}
+          just install-dev-master ${{ matrix.venv-name }}
 
       - name: Run Autobahn integration tests
         run: just test-integration-ab-examples ${{ matrix.venv-name }} ./autobahn-python
@@ -319,7 +326,7 @@ jobs:
       - name: Create venv and install dev dependencies
         run: |
           just create cpy312
-          just install-dev cpy312
+          just install-dev-master cpy312
 
       - name: Build documentation
         run: just docs cpy312
@@ -330,6 +337,11 @@ jobs:
   build:
     name: Build Distribution Packages
     needs: [identifiers, check, test, test-locked, docs]
+    # test-locked is release-gated (skipped on PRs); dist packaging (twine check +
+    # wheel/sdist content verify, no PyPI) must still run per-PR. Run whenever no
+    # dependency FAILED/was cancelled - a merely-skipped need (test-locked on a PR)
+    # must not drag this job into a skip.
+    if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
 
     steps:
