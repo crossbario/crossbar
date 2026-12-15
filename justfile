@@ -514,6 +514,41 @@ install-dev-local venv="": (create venv)
     # and install missing dependencies
     ${VENV_PYTHON} -m pip install -e .[dev] --upgrade --upgrade-strategy only-if-needed
 
+# Install this package (editable) with the WAMP sibling packages taken from their GitHub
+# master heads instead of PyPI (dev CI "mode ii", crossbario/crossbar#2433). This is the
+# development gate during a coordinated release train: when the sibling floors reference an
+# in-flight version not yet on PyPI (e.g. zlmdb/xbr/cfxdb/autobahn >=26.12.1), a from-PyPI
+# install cannot resolve them, so CI installs the sibling master heads from git instead.
+# Override the ref with WAMP_SIBLING_REF (default: master). Usage: `just install-dev-master cpy312`.
+install-dev-master venv="": (create venv)
+    #!/usr/bin/env bash
+    set -e
+    VENV_NAME="{{ venv }}"
+    if [ -z "${VENV_NAME}" ]; then
+        echo "==> No venv name specified. Auto-detecting from system Python..."
+        VENV_NAME=$(just --quiet _get-system-venv-name)
+        echo "==> Defaulting to venv: '${VENV_NAME}'"
+    fi
+    VENV_PATH="{{ VENV_DIR }}/${VENV_NAME}"
+    VENV_PYTHON=$(just --quiet _get-venv-python "${VENV_NAME}")
+
+    REF="${WAMP_SIBLING_REF:-master}"
+    GH="git+https://github.com/crossbario"
+    echo "==> Installing WAMP siblings from GitHub heads (ref=${REF}) ..."
+
+    # dependency order: txaio -> autobahn -> zlmdb -> xbr -> cfxdb, then crossbar. autobahn is
+    # installed with the same extras crossbar needs (cf. install-dev-local); zlmdb[numpy] and
+    # cfxdb bring the NumPy/db stack exercised by the full suite.
+    ${VENV_PYTHON} -m pip install "txaio @ ${GH}/txaio@${REF}"
+    ${VENV_PYTHON} -m pip install "autobahn[twisted,encryption,compress,serialization,scram] @ ${GH}/autobahn-python@${REF}"
+    ${VENV_PYTHON} -m pip install "zlmdb[numpy] @ ${GH}/zlmdb@${REF}"
+    ${VENV_PYTHON} -m pip install "xbr @ ${GH}/wamp-xbr@${REF}"
+    ${VENV_PYTHON} -m pip install "cfxdb @ ${GH}/cfxdb@${REF}"
+
+    echo "==> Installing crossbar (editable) with [dev] extras, keeping the master siblings ..."
+    # only-if-needed: keep the already-installed master siblings, do NOT pull them back from PyPI
+    ${VENV_PYTHON} -m pip install -e .[dev] --upgrade --upgrade-strategy only-if-needed
+
 # Install minimal build tools for building wheels (usage: `just install-build-tools cpy312`)
 install-build-tools venv="": (create venv)
     #!/usr/bin/env bash
