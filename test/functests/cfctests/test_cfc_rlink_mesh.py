@@ -124,7 +124,7 @@ def rlink_transport_config(node):
         },
         "serializers": ["cbor", "msgpack", "json"],
         "auth": {
-            "cryptosign": {
+            "cryptosign2": {
                 "type": "static",
                 "principals": {
                     "rlink": {

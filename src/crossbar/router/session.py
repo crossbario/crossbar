@@ -1035,8 +1035,8 @@ class RouterSession(BaseSession):
                             )
                             continue
 
-                        # WAMP-Anonymous, WAMP-Ticket, WAMP-CRA, WAMP-TLS, WAMP-Cryptosign
-                        # WAMP-SCRAM
+                        # WAMP-Anonymous, WAMP-Ticket, WAMP-CRA, WAMP-TLS, WAMP-Cryptosign,
+                        # WAMP-Cryptosign2, WAMP-SCRAM
                         pending_auth_methods = [
                             "anonymous",
                             "anonymous-proxy",
@@ -1045,6 +1045,8 @@ class RouterSession(BaseSession):
                             "tls",
                             "cryptosign",
                             "cryptosign-proxy",
+                            "cryptosign2",
+                            "cryptosign2-proxy",
                             "scram",
                         ] + list(extra_auth_methods.keys())
                         if authmethod in pending_auth_methods:

@@ -197,3 +197,57 @@ that produces and consumes ``tls-exporter``).
     where the challenge is a router-generated random nonce. The full fix is
     the wamp-proto#585 protocol change: signing a hash over a transcript that
     includes a role-specific domain tag and a signer-chosen nonce.
+
+
+WAMP-Cryptosign2 (recommended)
+------------------------------
+
+**WAMP-Cryptosign2** (authmethod ``cryptosign2``, and ``cryptosign2-proxy``
+behind a proxy) is the successor to the legacy ``cryptosign`` method and is the
+**recommended** mechanism for new deployments. It closes
+`wamp-proto#585 <https://github.com/wamp-proto/wamp-proto/issues/585>`__ /
+``GHSA-c6c2-36h5-gwm3`` structurally rather than merely raising the bar:
+
+- each party Ed25519-signs a domain-separated SHA-256 hash of a co-determined,
+  length-prefixed **transcript** (per-direction label, both public keys, both
+  nonces, and the channel-binding type/id) instead of opaque bytes;
+- the client contributes a **mandatory** 32-byte nonce, so the router's own
+  signing step cannot be replayed;
+- the router proof is **oracle-free**: the node key only ever signs a transcript
+  the router co-determines under its own role label, never client-chosen bytes -
+  removing the signing oracle behind wamp-proto#585;
+- the channel-binding type and id are hashed into the transcript (no malleable
+  ``challenge XOR channel_id``).
+
+Configuration is the same shape as ``cryptosign`` - under a transport's ``auth``
+key, use ``"cryptosign2"`` with ``"type": "static"`` and a ``"principals"`` map
+of ``authorized_keys`` (or a dynamic authenticator). Channel binding is optional
+and promotable to ``channel_binding: "required"`` exactly as above. cryptosign2
+requires **autobahn >= 26.12.1** on both ends.
+
+.. admonition:: Legacy ``cryptosign`` in a listener is migration-only
+
+    A listener (router transport) should offer ``cryptosign2``. Keeping legacy
+    ``cryptosign`` on a listener is **not recommended** and is supported only to
+    migrate existing peers: it still carries the wamp-proto#585 signing-oracle
+    exposure described above. Offer ``cryptosign`` on a listener only for as long
+    as a migration needs it, and prefer ``cryptosign2`` everywhere else.
+
+Router-to-router links (rlink)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The connecting leg of a router-to-router link (``rlink``)
+authenticates with ``cryptosign2`` by **default** (secure by default), and the
+accepting node's rlink transport should be configured with ``auth:
+{"cryptosign2": ...}``. Two per-link options are available in the rlink
+configuration:
+
+- ``authmethod`` - defaults to ``"cryptosign2"``; set it to ``"cryptosign"`` as
+  an explicit, auditable **migration opt-in** to link to an accepting transport
+  that is still on the legacy method. A cryptosign2 link refuses a legacy
+  ``cryptosign`` challenge (and vice versa), so a peer cannot silently downgrade
+  the link.
+- ``trustroot`` - an optional hex-encoded expected remote-router (node) public
+  key. When set, the connecting leg verifies the router's proof is from exactly
+  that key (ABORT on mismatch); without it, the proof shows possession of *a*
+  key, not necessarily the expected one.

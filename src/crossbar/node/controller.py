@@ -545,6 +545,63 @@ class NodeController(NativeProcess):
         return self._node.secmod[1].sign(digest)
 
     @wamp.register(None)
+    def sign_cryptosign2_client(self, transcript: Dict[str, Any], details: CallDetails):
+        """
+        Produce the WAMP-cryptosign2 CLIENT proof: sign ``SHA-256`` of the
+        CLIENT-labeled transcript with the node Ed25519 key.
+
+        This is the client-direction counterpart to :meth:`sign_cryptosign2` and is
+        used by the router-to-router link (rlink) connecting side, where the node
+        key authenticates this crossbar as the cryptosign2 *client* to the remote
+        router. It upholds the same **oracle-free** invariant: the signing label is
+        forced to the client direction and ``pubkey_client`` is filled in here from
+        the node's own key (never taken from the caller), so the node key can never
+        be coerced into signing a router-direction (reflectable) proof nor into
+        asserting a client identity other than this node's own. See
+        GHSA-c6c2-36h5-gwm3 / wamp-proto#585.
+
+        :param transcript: caller-supplied transcript fields (``channel_binding``,
+            ``channel_id``, ``pubkey_router`` (the remote router's key, learned from
+            the CHALLENGE), ``nonce_router``, ``nonce_client``, and optional
+            ``realm``/``authid``/``authrole``). ``pubkey_client`` and ``authmethod``
+            are set here from the node's own key / the fixed method and are not taken
+            from the caller.
+        """
+        from autobahn.wamp.cryptosign import (
+            CRYPTOSIGN2_LABEL_CLIENT,
+            cryptosign2_digest,
+        )
+
+        # only the trusted/structured fields are forwarded to the transcript - the
+        # client key, label and method are forced, never taken from the caller
+        fields = dict(
+            channel_binding=transcript.get("channel_binding"),
+            channel_id=transcript.get("channel_id"),
+            pubkey_router=transcript["pubkey_router"],
+            pubkey_client=self._node.secmod[1].public_key(binary=True),
+            nonce_router=transcript["nonce_router"],
+            nonce_client=transcript["nonce_client"],
+            authmethod="cryptosign2",
+            realm=transcript.get("realm"),
+            authid=transcript.get("authid"),
+            authrole=transcript.get("authrole"),
+        )
+
+        self.log.info(
+            '{func}: signing cryptosign2 client proof for realm="{realm}", '
+            'session={session}, authid="{authid}", authrole="{authrole}"',
+            realm=hlval(self.realm),
+            session=hlid(details.caller),
+            authid=hlid(details.caller_authid),
+            authrole=hlid(details.caller_authrole),
+            func=hltype(self.sign_cryptosign2_client),
+        )
+
+        # key 1 is the WAMP-Cryptosign node key
+        digest = cryptosign2_digest(CRYPTOSIGN2_LABEL_CLIENT, **fields)
+        return self._node.secmod[1].sign(digest)
+
+    @wamp.register(None)
     def get_public_key(self, details: CallDetails):
         """
 
