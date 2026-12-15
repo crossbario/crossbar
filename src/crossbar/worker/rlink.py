@@ -28,7 +28,12 @@ from autobahn.wamp.types import (
 from twisted.internet.defer import Deferred, inlineCallbacks
 from txaio import make_logger, time_ns
 
-from crossbar.common.checkconfig import check_connecting_transport, check_dict_args, check_realm_name
+from crossbar.common.checkconfig import (
+    InvalidConfigException,
+    check_connecting_transport,
+    check_dict_args,
+    check_realm_name,
+)
 from crossbar.common.twisted.endpoint import create_connecting_endpoint_from_config
 
 __all__ = (
@@ -592,6 +597,11 @@ class RLinkRemoteSession(BridgeSession):
         self._nonce_client: Optional[bytes] = None
         self._pubkey: Optional[bytes] = None
         self._trustroot: Optional[str] = self.config.extra.get("trustroot", None) if self.config.extra else None
+        # the authmethod the connecting leg requests: cryptosign2 (default) or the
+        # legacy "cryptosign" migration opt-in (crossbar #2438)
+        self._rlink_authmethod: str = (
+            self.config.extra.get("authmethod") if self.config.extra else None
+        ) or "cryptosign2"
 
     # FIXME: async? see below
     def onConnect(self):
@@ -602,12 +612,13 @@ class RLinkRemoteSession(BridgeSession):
         authrole = self.config.extra.get("authrole", None)
         authextra = self.config.extra.get("authextra", {})
 
-        # router-to-router links authenticate with WAMP-Cryptosign2 (crossbar #2438):
-        # it fixes the legacy cryptosign flaws exercised on exactly this rlink trust
-        # surface (GHSA-c6c2-36h5-gwm3 / wamp-proto#585). Legacy "cryptosign" remains
-        # an explicit, auditable opt-in (migration only).
+        # router-to-router links authenticate with WAMP-Cryptosign2 by default
+        # (crossbar #2438): it fixes the legacy cryptosign flaws exercised on exactly
+        # this rlink trust surface (GHSA-c6c2-36h5-gwm3 / wamp-proto#585). Legacy
+        # "cryptosign" is an explicit, auditable per-link opt-in (migration only),
+        # selected via the rlink `authmethod` config option.
         # FIXME: use cryptosign2-proxy
-        authmethods = ["cryptosign2"]
+        authmethods = [self._rlink_authmethod]
 
         # the MANDATORY 32-byte client nonce n_c (cryptosign2 D5, security-critical):
         # generated once here and reused when the transcript is rebuilt in onChallenge
@@ -633,22 +644,21 @@ class RLinkRemoteSession(BridgeSession):
         def actually_join(_public_key):
             # _public_key is the node's cryptosign public key, hex-encoded
             self._pubkey = binascii.a2b_hex(_public_key)
-            authextra.update(
-                {
-                    # forward the client pubkey: this allows us to omit authid as
-                    # the router can identify us with the pubkey already
-                    "pubkey": _public_key,
-                    # the mandatory client nonce (hex): the router binds it into the
-                    # transcript it signs, which is what neutralizes its own signing
-                    # step against replay
-                    "nonce": binascii.b2a_hex(self._nonce_client).decode(),
-                    # https://tools.ietf.org/html/rfc5929 (resolved by TLS version);
-                    # the router is authenticated back to us by its proof over the
-                    # ROUTER-labeled transcript, verified in onChallenge (the former
-                    # "challenge"/"trustroot" placeholders are realized by cryptosign2)
-                    "channel_binding": self._channel_binding,
-                }
-            )
+            # forward the client pubkey (lets the router identify us by key) and the
+            # channel-binding type (resolved by TLS version, RFC 5929 / RFC 9266)
+            authextra["pubkey"] = _public_key
+            authextra["channel_binding"] = self._channel_binding
+            if self._rlink_authmethod == "cryptosign2":
+                # the mandatory client nonce (hex): the router binds it into the
+                # transcript it signs, which is what neutralizes its own signing step
+                # against replay. The router is authenticated back to us by its proof
+                # over the ROUTER-labeled transcript, verified in onChallenge.
+                authextra["nonce"] = binascii.b2a_hex(self._nonce_client).decode()
+            else:
+                # legacy cryptosign (migration opt-in): historical authextra shape,
+                # with the never-implemented router-auth placeholders left as-is
+                authextra["trustroot"] = None
+                authextra["challenge"] = None
 
             self.log.info(
                 '{func} joining with realm="{realm}", authmethods={authmethods}, authid="{authid}", authrole="{authrole}", authextra={authextra}',
@@ -672,6 +682,16 @@ class RLinkRemoteSession(BridgeSession):
     # FIXME: async? see below
     def onChallenge(self, challenge):
         self.log.debug("{func}(challenge={challenge})", func=hltype(self.onChallenge), challenge=challenge)
+
+        # refuse any challenge for a method other than the one we requested: a
+        # cryptosign2 link must never be downgraded into signing a legacy cryptosign
+        # challenge (which would re-expose the node-key signing oracle), and vice versa
+        if challenge.method != self._rlink_authmethod:
+            raise Exception(
+                "internal error: we asked to authenticate using {!r}, but now received a challenge for {}".format(
+                    self._rlink_authmethod, challenge.method
+                )
+            )
 
         if challenge.method == "cryptosign2":
             # WAMP-Cryptosign2 mutual authentication (crossbar #2438). We verify the
@@ -742,10 +762,21 @@ class RLinkRemoteSession(BridgeSession):
             signed.addCallback(lambda sig: binascii.b2a_hex(sig).decode())
             return signed
 
+        elif challenge.method == "cryptosign":
+            # legacy cryptosign (migration opt-in only; authmethod="cryptosign").
+            # sign the challenge with the node key and the channel ID of our own
+            # connection to the remote router (when channel binding was requested).
+            channel_id_type = self._channel_binding
+            assert self._transport is not None
+            channel_id_map = self._transport.transport_details.channel_id or {}
+            channel_id = channel_id_map.get(channel_id_type, None) if channel_id_type else None
+            return self._router_controller.sign_challenge(challenge, channel_id, channel_id_type)
+
         else:
             raise Exception(
-                "internal error: we asked to authenticate using wamp-cryptosign2, but now received a challenge "
-                "for {}".format(challenge.method)
+                "internal error: we asked to authenticate using {!r}, but now received a challenge for {}".format(
+                    self._rlink_authmethod, challenge.method
+                )
             )
 
     @inlineCallbacks
@@ -878,6 +909,8 @@ class RLinkConfig(object):
         forward_remote_events,
         forward_local_invocations,
         forward_remote_invocations,
+        authmethod="cryptosign2",
+        trustroot=None,
     ):
         """
 
@@ -886,6 +919,17 @@ class RLinkConfig(object):
 
         :param transport: The transport for connecting to the remote router.
         :type transport:
+
+        :param authmethod: The authentication method the connecting leg requests.
+            Defaults to ``"cryptosign2"`` (secure by default); ``"cryptosign"`` is
+            an explicit, auditable opt-in for migrating an rlink whose accepting
+            transport is still on the legacy method.
+        :type authmethod: str
+
+        :param trustroot: Optional hex-encoded expected remote-router (node) public
+            key. When set, the cryptosign2 router proof is anchored to it (ABORT on
+            mismatch); ``None`` means no pin.
+        :type trustroot: str or None
         """
         self.realm = realm
         self.transport = transport
@@ -895,6 +939,8 @@ class RLinkConfig(object):
         self.forward_remote_events = forward_remote_events
         self.forward_local_invocations = forward_local_invocations
         self.forward_remote_invocations = forward_remote_invocations
+        self.authmethod = authmethod
+        self.trustroot = trustroot
 
     def __str__(self):
         return pprint.pformat(self.marshal())
@@ -909,6 +955,8 @@ class RLinkConfig(object):
             "forward_remote_events": self.forward_remote_events,
             "forward_local_invocations": self.forward_local_invocations,
             "forward_remote_invocations": self.forward_remote_invocations,
+            "authmethod": self.authmethod,
+            "trustroot": self.trustroot,
         }
         return obj
 
@@ -942,6 +990,8 @@ class RLinkConfig(object):
                 "forward_remote_events": (False, [bool]),
                 "forward_local_invocations": (False, [bool]),
                 "forward_remote_invocations": (False, [bool]),
+                "authmethod": (False, [str]),
+                "trustroot": (False, [str]),
             },
             obj,
             "router link configuration",
@@ -958,6 +1008,25 @@ class RLinkConfig(object):
         forward_remote_invocations = obj.get("forward_remote_invocations", True)
         transport = obj["transport"]
 
+        # the connecting leg authenticates with cryptosign2 by default (secure by
+        # default); "cryptosign" is an explicit opt-in for migration (crossbar #2438)
+        authmethod = obj.get("authmethod", "cryptosign2")
+        if authmethod not in ("cryptosign2", "cryptosign"):
+            raise InvalidConfigException(
+                "invalid attribute value '{}' for 'authmethod' in router link configuration - "
+                "must be one of 'cryptosign2' (default) or 'cryptosign' (legacy, migration only)".format(authmethod)
+            )
+        trustroot = obj.get("trustroot", None)
+        if trustroot is not None:
+            try:
+                if len(binascii.a2b_hex(trustroot)) != 32:
+                    raise ValueError()
+            except (binascii.Error, ValueError, TypeError):
+                raise InvalidConfigException(
+                    "invalid attribute value for 'trustroot' in router link configuration - "
+                    "must be a hex-encoded 32-byte Ed25519 public key"
+                )
+
         check_realm_name(realm)
         check_connecting_transport(personality, transport)
 
@@ -970,6 +1039,8 @@ class RLinkConfig(object):
             forward_remote_events=forward_remote_events,
             forward_local_invocations=forward_local_invocations,
             forward_remote_invocations=forward_remote_invocations,
+            authmethod=authmethod,
+            trustroot=trustroot,
         )
 
         return config
@@ -1062,6 +1133,8 @@ class RLinkManager(object):
             "exclude_authid": link_config.exclude_authid,
             "forward_events": link_config.forward_remote_events,
             "forward_invocations": link_config.forward_remote_invocations,
+            "authmethod": link_config.authmethod,
+            "trustroot": link_config.trustroot,
         }
         remote_realm = link_config.realm
         remote_config = ComponentConfig(remote_realm, remote_extra)

@@ -16,11 +16,13 @@ with a TLS channel ID and bound into the transcript (#2037 / #2360).
 import binascii
 import os
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from autobahn.wamp.types import Challenge, ComponentConfig, TransportDetails
 from twisted.internet.defer import succeed
 from twisted.trial.unittest import TestCase
+
+from crossbar.common.checkconfig import InvalidConfigException
 
 try:
     import nacl  # noqa
@@ -36,7 +38,7 @@ if HAS_CRYPTOSIGN:
         cryptosign2_sign,
     )
 
-    from crossbar.worker.rlink import RLinkRemoteSession
+    from crossbar.worker.rlink import RLinkConfig, RLinkRemoteSession
 
 
 def _sync(d):
@@ -64,7 +66,7 @@ class RLinkCryptosign2Tests(TestCase):
         # the fixed value our mocked node signer returns for the CLIENT proof
         self.client_sig = b"\x11" * 64
 
-    def _session(self, channel_id, trustroot=None):
+    def _session(self, channel_id, trustroot=None, authmethod=None):
         controller = Mock()
         # the router worker's own connection to the node controller: never TLS
         controller._transport.transport_details = TransportDetails(channel_id={})
@@ -75,6 +77,8 @@ class RLinkCryptosign2Tests(TestCase):
         extra = {"rlink_manager": manager}
         if trustroot is not None:
             extra["trustroot"] = trustroot
+        if authmethod is not None:
+            extra["authmethod"] = authmethod
         session = RLinkRemoteSession(ComponentConfig("realm1", extra=extra))
         # the rlink's connection to the remote router
         session._transport = Mock(transport_details=TransportDetails(channel_id=channel_id))
@@ -226,6 +230,68 @@ class RLinkCryptosign2Tests(TestCase):
         self.assertRaises(Exception, session.onChallenge, challenge)
 
     def test_wrong_method_aborts(self):
+        # with the cryptosign2 default, a legacy cryptosign challenge is unexpected
         session, _ = self._session({})
         session.onConnect()
         self.assertRaises(Exception, session.onChallenge, Challenge("cryptosign", {}))
+
+    # --- legacy cryptosign migration opt-in (authmethod="cryptosign") ---------------
+
+    def test_legacy_opt_in_requests_cryptosign(self):
+        session, _ = self._session({}, authmethod="cryptosign")
+        session.onConnect()
+        kwargs = session.join.call_args.kwargs
+        self.assertEqual(kwargs["authmethods"], ["cryptosign"])
+        authextra = kwargs["authextra"]
+        # legacy authextra shape: no cryptosign2 client nonce, historical placeholders
+        self.assertNotIn("nonce", authextra)
+        self.assertIn("challenge", authextra)
+        self.assertIn("trustroot", authextra)
+
+    def test_legacy_opt_in_signs_via_sign_challenge(self):
+        channel_id = os.urandom(32)
+        session, controller = self._session({"tls-unique": channel_id}, authmethod="cryptosign")
+        session.onConnect()
+        controller.sign_challenge.return_value = "legacy-signature"
+        challenge = Challenge("cryptosign", {"challenge": "00" * 32, "channel_binding": "tls-unique"})
+        self.assertEqual(session.onChallenge(challenge), "legacy-signature")
+        controller.sign_challenge.assert_called_once_with(challenge, channel_id, "tls-unique")
+
+    def test_cryptosign2_default_rejects_legacy_challenge(self):
+        # a cryptosign2 connector must not sign a legacy cryptosign challenge
+        session, controller = self._session({}, authmethod="cryptosign2")
+        session.onConnect()
+        self.assertRaises(Exception, session.onChallenge, Challenge("cryptosign", {}))
+        controller.sign_challenge.assert_not_called()
+
+
+@unittest.skipUnless(HAS_CRYPTOSIGN, "cryptosign (NaCl) not available")
+class RLinkConfigAuthmethodTests(unittest.TestCase):
+    """RLinkConfig.parse: cryptosign2 default + validated legacy opt-in / trustroot (T4.3)."""
+
+    def _parse(self, **overrides):
+        obj = {"realm": "realm1", "transport": {"type": "websocket", "endpoint": {}, "url": "ws://host:1/ws"}}
+        obj.update(overrides)
+        # check_connecting_transport needs a full personality + transport; the
+        # authmethod/trustroot validation under test runs before it, so stub it out
+        with patch("crossbar.worker.rlink.check_connecting_transport"):
+            return RLinkConfig.parse(Mock(), obj)
+
+    def test_default_authmethod_is_cryptosign2(self):
+        self.assertEqual(self._parse().authmethod, "cryptosign2")
+
+    def test_legacy_authmethod_opt_in(self):
+        self.assertEqual(self._parse(authmethod="cryptosign").authmethod, "cryptosign")
+
+    def test_rejects_unknown_authmethod(self):
+        self.assertRaises(InvalidConfigException, self._parse, authmethod="bogus")
+
+    def test_rejects_bad_trustroot(self):
+        self.assertRaises(InvalidConfigException, self._parse, trustroot="not-hex")
+
+    def test_rejects_short_trustroot(self):
+        self.assertRaises(InvalidConfigException, self._parse, trustroot="ab" * 16)
+
+    def test_accepts_valid_trustroot(self):
+        tr = "ab" * 32
+        self.assertEqual(self._parse(trustroot=tr).trustroot, tr)
