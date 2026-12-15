@@ -14,6 +14,7 @@ import nacl
 import txaio
 from autobahn import util
 from autobahn.util import hlid, hltype, hlval
+from autobahn.wamp.cryptosign import CRYPTOSIGN2_LABEL_CLIENT, cryptosign2_verify
 from autobahn.wamp.exception import ApplicationError
 from autobahn.wamp.message import identify_realm_name_category
 from autobahn.wamp.types import Accept, Challenge, Deny, HelloDetails, TransportDetails
@@ -607,3 +608,235 @@ class PendingAuthCryptosignProxy(PendingAuthCryptosign):
 
 
 IPendingAuth.register(PendingAuthCryptosign)
+
+
+class PendingAuthCryptosign2(PendingAuthCryptosign):
+    """
+    Pending WAMP-Cryptosign2 authentication (authmethod ``cryptosign2``).
+
+    cryptosign2 replaces the legacy ``cryptosign`` construction and fixes its three
+    structural flaws (GHSA-c6c2-36h5-gwm3 / wamp-proto#585): the malleable
+    ``challenge XOR channel_id`` binding, the node-key signing oracle, and the
+    missing domain separation. Both parties Ed25519-sign a domain-separated
+    SHA-256 hash of a co-determined, length-prefixed transcript ``T`` (see
+    :func:`autobahn.wamp.cryptosign.cryptosign2_build_transcript`).
+
+    The router proof is **oracle-free**: the node key signs the *router*-labeled
+    transcript it co-determines (its own nonce + both pubkeys) via the restricted
+    ``crossbar.sign_cryptosign2`` controller procedure - never client-supplied
+    bytes, and never via the unrestricted ``crossbar.sign`` used by the legacy
+    handler (which is left unchanged this release; see issue #2431 / the §5 gate).
+
+    This increment supports the **static principals** authenticator (the rlink and
+    security-proof target). The dynamic authenticator for cryptosign2 is a
+    follow-up (a ``dynamic`` config is denied with a clear message here).
+    """
+
+    log = txaio.make_logger()
+
+    AUTHMETHOD = "cryptosign2"
+
+    # the client-labeled transcript fields, stored in hello() and verified in
+    # authenticate() (set per pending-auth instance)
+    _cs2_transcript: Optional[Dict[str, Any]] = None
+
+    def _validate_channel_binding(self, details: HelloDetails):
+        """
+        Resolve and validate the requested channel binding (shared with legacy
+        semantics, #2037): returns ``(requested_channel_binding, deny_or_None)``.
+        """
+        requested_channel_binding = details.authextra.get("channel_binding", None) if details.authextra else None
+        if requested_channel_binding is not None:
+            self._channel_id = self._channel_id_map.get(requested_channel_binding, None)
+        if requested_channel_binding is not None and requested_channel_binding not in ["tls-unique", "tls-exporter"]:
+            return requested_channel_binding, Deny(
+                message='invalid channel binding type "{}" requested'.format(requested_channel_binding)
+            )
+        if requested_channel_binding in ["tls-unique", "tls-exporter"] and not self._channel_id:
+            # never authenticate without the channel binding the client requested (fail closed)
+            return requested_channel_binding, Deny(
+                message='channel binding "{}" requested, but the transport has no TLS channel ID'.format(
+                    requested_channel_binding
+                )
+            )
+        if self._config.get("channel_binding", "optional") == "required" and not self._channel_id:
+            return requested_channel_binding, Deny(
+                message='channel binding is "required" in the WAMP-Cryptosign2 configuration, '
+                "but the session is not channel bound"
+            )
+        return requested_channel_binding, None
+
+    def hello(self, realm: str, details: HelloDetails) -> Union[Accept, Deny, Challenge]:
+        self.log.info(
+            '{func}::hello(realm="{realm}", authid="{authid}", authrole="{authrole}")',
+            func=hltype(self.hello),
+            realm=hlid(realm),
+            authid=hlid(details.authid),
+            authrole=hlid(details.authrole),
+        )
+
+        if self._config["type"] != "static":
+            return Deny(
+                message="cryptosign2 currently supports only the 'static' authenticator "
+                "(dynamic authenticator support is a follow-up)"
+            )
+
+        requested_channel_binding, deny = self._validate_channel_binding(details)
+        if deny:
+            return deny
+
+        # the client's public key `pk_client` (hex), MANDATORY for cryptosign2
+        pubkey = details.authextra.get("pubkey", None) if details.authextra else None
+        if not pubkey:
+            return Deny(message="cryptosign2 requires 'pubkey' in HELLO.authextra")
+
+        # the client's MANDATORY 32-byte nonce `n_c` (hex) - security-critical (D5)
+        nonce_client_hex = details.authextra.get("nonce", None) if details.authextra else None
+        if not nonce_client_hex:
+            return Deny(message="cryptosign2 requires a client 'nonce' in HELLO.authextra")
+        try:
+            nonce_client = binascii.a2b_hex(nonce_client_hex)
+        except (binascii.Error, ValueError, TypeError):
+            return Deny(message="invalid 'nonce' in HELLO.authextra - must be hex encoded")
+        if len(nonce_client) != 32:
+            return Deny(message="invalid 'nonce' in HELLO.authextra - must be 32 bytes")
+
+        # resolve the principal from the static principals database (reusing the
+        # pubkey->authid map built in __init__); mirrors the legacy static path
+        self._realm = realm
+        self._authid = details.authid
+        if self._pubkey_to_authid is None:
+            return Deny(message="cryptosign2 static authenticator requires 'principals' configuration")
+        if self._authid is None:
+            self._authid = self._pubkey_to_authid.get(pubkey, None)
+            if self._authid is None:
+                return Deny(message="cannot identify client: no authid requested and no principal for pubkey")
+        principals = self._config.get("principals", {})
+        if self._authid not in principals:
+            return Deny(message='no principal with authid "{}" exists'.format(self._authid))
+        principal = principals[self._authid]
+        if pubkey not in principal["authorized_keys"]:
+            return Deny(message="extra.pubkey provided does not match any authorized_keys for the principal")
+
+        error = self._assign_principal(principal)
+        if error:
+            return error
+
+        self._verify_key = VerifyKey(pubkey, encoder=nacl.encoding.HexEncoder)
+
+        # the router's fresh 32-byte nonce `n_r`
+        nonce_router = os.urandom(32)
+        pubkey_client = binascii.a2b_hex(pubkey)
+
+        # the transcript fields both parties bind; realm/authid/authrole are left
+        # unbound this release (optional slots, zero-length - D-T2 option A)
+        transcript = {
+            "channel_binding": requested_channel_binding,
+            "channel_id": self._channel_id,
+            "pubkey_client": pubkey_client,
+            "nonce_router": nonce_router,
+            "nonce_client": nonce_client,
+        }
+
+        controller = self._realm_container.get_controller_session()
+
+        # oracle-free router proof: sign the ROUTER-labeled transcript with the node key
+        signature_d = controller.call("crossbar.sign_cryptosign2", transcript)
+        pubkey_d = controller.call("crossbar.get_public_key")
+
+        extra: Dict[str, Any] = {
+            "nonce": binascii.b2a_hex(nonce_router).decode(),
+            "channel_binding": requested_channel_binding,
+        }
+
+        def _on_sign_ok(signature):
+            extra["signature"] = binascii.b2a_hex(signature).decode()
+
+        def _on_pubkey_ok(pubkey_router_hex):
+            extra["pubkey"] = pubkey_router_hex
+            # the client transcript we will verify in authenticate() binds the same
+            # router pubkey the client is handed in CHALLENGE
+            self._cs2_transcript = dict(
+                transcript,
+                pubkey_router=binascii.a2b_hex(pubkey_router_hex),
+                authmethod="cryptosign2",
+            )
+
+        signature_d.addCallback(_on_sign_ok)
+        pubkey_d.addCallback(_on_pubkey_ok)
+
+        d = txaio.gather([signature_d, pubkey_d])
+
+        def _on_final(_):
+            return Challenge(self._authmethod, extra)
+
+        d.addCallback(_on_final)
+        return d
+
+    def authenticate(self, signature: str) -> Union[Accept, Deny]:
+        """
+        Verify the client's 64-byte detached cryptosign2 signature (hex) over the
+        SHA-256 of the client-labeled transcript. cryptosign2 transmits the
+        detached signature only (no legacy signature||message echo).
+        """
+        try:
+            if not isinstance(signature, str):
+                return Deny(message="invalid type {} for signed message".format(type(signature)))
+            try:
+                sig = binascii.a2b_hex(signature)
+            except (binascii.Error, ValueError, TypeError):
+                return Deny(message="signed message is invalid (not a HEX encoded string)")
+            if len(sig) != 64:
+                return Deny(message="cryptosign2 signature has invalid length (was {}, expected 64)".format(len(sig)))
+
+            assert self._verify_key is not None
+            assert self._cs2_transcript is not None
+            if not cryptosign2_verify(self._verify_key, sig, CRYPTOSIGN2_LABEL_CLIENT, **self._cs2_transcript):
+                return Deny(message="cryptosign2 signature verification failed")
+
+            return self._accept()
+
+        except Exception as e:
+            self.log.failure()
+            return Deny(message="INTERNAL ERROR ({})".format(e))
+
+
+IPendingAuth.register(PendingAuthCryptosign2)
+
+
+class PendingAuthCryptosign2Proxy(PendingAuthCryptosign2):
+    """
+    Pending WAMP-Cryptosign2 authentication with additions for proxy
+    (authmethod ``cryptosign2-proxy``). Mirrors
+    :class:`PendingAuthCryptosignProxy`: the frontend proxy has already
+    authenticated the actual client, so the principal is taken from the
+    ``proxy_*`` fields in ``details.authextra``.
+    """
+
+    log = txaio.make_logger()
+    AUTHMETHOD = "cryptosign2-proxy"
+
+    def hello(self, realm, details):
+        # the frontend proxy has ALREADY authenticated the actual client before
+        # connecting to this backend, so the backend connection is accepted as the
+        # principal the proxy forwards in proxy_* - no cryptosign2 challenge is run
+        # here (mirrors PendingAuthCryptosignProxy, which discards the challenge).
+        if not details.authextra:
+            return Deny(message="missing required details.authextra")
+        for attr in ["proxy_authid", "proxy_authrole", "proxy_realm"]:
+            if attr not in details.authextra:
+                return Deny(message="missing required attribute {} in details.authextra".format(attr))
+
+        principal = {
+            "realm": details.authextra["proxy_realm"],
+            "authid": details.authextra["proxy_authid"],
+            "role": details.authextra["proxy_authrole"],
+            "extra": details.authextra.get("proxy_authextra", None),
+        }
+        error = self._assign_principal(principal)
+        if error:
+            return error
+        return self._accept()
+
+
+IPendingAuth.register(PendingAuthCryptosign2Proxy)
