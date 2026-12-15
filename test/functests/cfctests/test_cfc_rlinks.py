@@ -105,7 +105,7 @@ def test_remote_rlink(cfx_master, cfx_edge1, cfx_edge2, cfx_edge3):
             },
             "serializers": ["cbor"],
             "auth": {
-                "cryptosign": {
+                "cryptosign2": {
                     "type": "static",
                     "principals": {
                         "edge1": {

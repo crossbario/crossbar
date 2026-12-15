@@ -406,7 +406,7 @@ node0_config = {
                     },
                     "serializers": ["cbor", "msgpack", "json"],
                     "auth": {
-                        "cryptosign": {
+                        "cryptosign2": {
                             "type": "static",
                             "principals": {
                                 "rlink": {
@@ -583,7 +583,7 @@ node1_config = {
                     },
                     "serializers": ["cbor", "msgpack", "json"],
                     "auth": {
-                        "cryptosign": {
+                        "cryptosign2": {
                             "type": "static",
                             "principals": {
                                 "rlink": {
@@ -761,7 +761,7 @@ node2_config = {
                     },
                     "serializers": ["cbor", "msgpack", "json"],
                     "auth": {
-                        "cryptosign": {
+                        "cryptosign2": {
                             "type": "static",
                             "principals": {
                                 "rlink": {
