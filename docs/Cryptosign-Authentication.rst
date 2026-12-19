@@ -131,8 +131,10 @@ it is never configured explicitly:
   <https://www.rfc-editor.org/rfc/rfc5929.html>`__): derived from the first
   TLS Finished message of the handshake.
 
-Crossbar.io listening endpoints are **TLS 1.3 only by default**, so the
-default binding is ``tls-exporter``.
+Crossbar.io listening endpoints are **TLS 1.3 only by default** - for the
+modern AEAD cipher suites, mandatory forward secrecy, 1-RTT handshake, and
+removal of the legacy renegotiation and downgrade weaknesses of earlier TLS
+versions - so the default binding is ``tls-exporter``.
 
 **Backend support.** Crossbar.io runs on Twisted (pyOpenSSL) and can bind on
 both TLS 1.2 and TLS 1.3. WAMP clients on **autobahn/asyncio** use the Python
@@ -224,6 +226,16 @@ key, use ``"cryptosign2"`` with ``"type": "static"`` and a ``"principals"`` map
 of ``authorized_keys`` (or a dynamic authenticator). Channel binding is optional
 and promotable to ``channel_binding: "required"`` exactly as above. cryptosign2
 requires **autobahn >= 26.12.1** on both ends.
+
+**Backend note.** WAMP-Cryptosign2 itself runs on *both* AutobahnPython
+backends (Twisted and asyncio) - it is application-layer cryptography and does
+not depend on the networking backend. The backend only matters for *TLS 1.3
+channel binding* (see *Binding type and TLS version* above): an
+autobahn/asyncio client cannot compute ``tls-exporter`` (a Python stdlib
+``ssl`` limitation), so under ``channel_binding: "required"`` on the default
+TLS-1.3 listener an asyncio client is denied and must use the Twisted backend
+(or TLS 1.2 + ``tls-unique``). cryptosign2 *without* required channel binding
+works on either backend.
 
 .. admonition:: Legacy ``cryptosign`` in a listener is migration-only
 

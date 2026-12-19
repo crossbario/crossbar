@@ -103,6 +103,7 @@ This guide covers the configuration and administration of **Crossbar.io**.
    :maxdepth: 2
    :caption: Security
 
+   ../Security
    ../Secure-WebSocket-and-HTTPS
    ../TLS-Certificates
    ../SSL-TLS-Interception-Proxies
