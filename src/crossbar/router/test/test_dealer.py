@@ -6,6 +6,7 @@
 #####################################################################################
 
 import mock
+from autobahn.exception import Disconnected
 from autobahn.twisted.wamp import ApplicationSession
 from autobahn.wamp import message, role
 from autobahn.wamp.exception import ProtocolError
@@ -341,6 +342,63 @@ class TestDealer(unittest.TestCase):
         dealer.detach(callee)
 
         self.assertNotIn(callee, dealer._session_to_registrations)
+
+    def test_callee_detach_when_caller_transport_disconnected(self):
+        """
+        Regression test for #1850 (Shared registration: Callee is None).
+
+        When a callee detaches with an in-flight invocation whose caller's
+        WebSocket/TCP transport has already closed (so ``_transport`` is not
+        yet ``None``, but ``_transport.send()`` raises ``Disconnected``),
+        ``Dealer.detach()`` must still complete cleanup and drop the callee's
+        registrations instead of aborting and leaving a dead callee behind.
+        """
+        callee_messages = []
+        caller_messages = []
+
+        callee = mock.Mock()
+        callee._transport.send = callee_messages.append
+        callee._session_roles = {"callee": role.RoleCalleeFeatures(call_canceling=False)}
+
+        caller = mock.Mock()
+        caller._transport.send = caller_messages.append
+        caller._session_roles = {"caller": role.RoleCallerFeatures(call_canceling=True)}
+
+        dealer = self.router._dealer
+        dealer.attach(callee)
+        dealer.attach(caller)
+
+        def authorize(*args, **kwargs):
+            return defer.succeed({"allow": True, "disclose": False})
+
+        self.router.authorize = mock.Mock(side_effect=authorize)
+
+        dealer.processRegister(
+            callee, message.Register(1, "com.example.my.proc", "exact", message.Register.INVOKE_ROUNDROBIN, 1)
+        )
+        self.assertIsInstance(callee_messages[-1], message.Registered)
+
+        dealer.processCall(caller, message.Call(2, "com.example.my.proc", []))
+        self.assertIsInstance(callee_messages[-1], message.Invocation)
+
+        # Simulate caller's underlying protocol closing before Router.detach(caller)
+        # has cleared caller._transport
+        caller._transport.send = mock.Mock(side_effect=Disconnected("Attempt to send on a closed protocol"))
+
+        dealer.detach(callee)
+
+        self.assertNotIn(callee, dealer._session_to_registrations)
+        self.assertNotIn(callee, dealer._callee_to_invocations)
+
+        # Subsequent call from a fresh caller must return no_such_procedure, not hang
+        fresh_messages = []
+        fresh_caller = mock.Mock()
+        fresh_caller._transport.send = fresh_messages.append
+        fresh_caller._session_roles = {"caller": role.RoleCallerFeatures()}
+        dealer.attach(fresh_caller)
+        dealer.processCall(fresh_caller, message.Call(3, "com.example.my.proc", []))
+        self.assertIsInstance(fresh_messages[-1], message.Error)
+        self.assertEqual("wamp.error.no_such_procedure", fresh_messages[-1].error)
 
     def test_call_timeout_without_callee_support(self):
         messages = []

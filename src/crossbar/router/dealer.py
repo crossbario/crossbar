@@ -9,7 +9,7 @@ import random
 
 import txaio
 from autobahn import util
-from autobahn.exception import PayloadExceededError
+from autobahn.exception import Disconnected, PayloadExceededError
 from autobahn.wamp import message, role, types
 from autobahn.wamp.exception import ApplicationError, ProtocolError
 from autobahn.wamp.message import (
@@ -222,13 +222,19 @@ class Dealer(object):
                         request=invoke.id,
                         session=session._session_id,
                     )
-                    self._router.send(
-                        invoke.callee,
-                        message.Interrupt(
+                    try:
+                        self._router.send(
+                            invoke.callee,
+                            message.Interrupt(
+                                request=invoke.id,
+                                mode=message.Cancel.KILLNOWAIT,
+                            ),
+                        )
+                    except Disconnected:
+                        self.log.debug(
+                            "skipping INTERRUPT for in-flight INVOKE with id={request} - callee transport already closed",
                             request=invoke.id,
-                            mode=message.Cancel.KILLNOWAIT,
-                        ),
-                    )
+                        )
                 else:
                     self.log.debug(
                         "INTERRUPT not supported on in-flight INVOKE with id={request} on"
@@ -256,9 +262,15 @@ class Dealer(object):
                 )
                 # send this directly to the caller's session
                 # (it is possible the caller was disconnected and thus
-                # _transport is None before we get here though)
+                # _transport is None or already closed before we get here)
                 if invoke.caller._transport:
-                    invoke.caller._transport.send(reply)
+                    try:
+                        invoke.caller._transport.send(reply)
+                    except Disconnected:
+                        self.log.debug(
+                            "skipping CANCELED reply for in-flight INVOKE with id={request} - caller transport already closed",
+                            request=invoke.id,
+                        )
 
                 if invoke.timeout_call:
                     invoke.timeout_call.cancel()
