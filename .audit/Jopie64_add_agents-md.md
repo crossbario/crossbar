@@ -4,5 +4,5 @@
 
 Submitted by: @Jopie64
 Date: 2026-12-20
-Related issue(s): TBD (fork review PR; open upstream issue before submitting)
+Related issue(s): #2452
 Branch: Jopie64:add_agents-md
