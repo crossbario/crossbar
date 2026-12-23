@@ -953,6 +953,11 @@ class ProxyBackendSession(Session):
         self.log.debug("{func}(challenge={})", func=hltype(self.onChallenge), challenge=challenge)
         if challenge.method == "cryptosign-proxy":
             return super(ProxyBackendSession, self).onChallenge(types.Challenge("cryptosign", extra=challenge.extra))
+        if challenge.method == "cryptosign2-proxy":
+            # dispatch to the WAMP-Cryptosign2 client authenticator (crossbar #2458): the
+            # proxy->backend leg authenticates with cryptosign2-proxy by default, which is
+            # oracle-free (GHSA-c6c2-36h5-gwm3 / wamp-proto#585)
+            return super(ProxyBackendSession, self).onChallenge(types.Challenge("cryptosign2", extra=challenge.extra))
 
         return super(ProxyBackendSession, self).onChallenge(challenge)
 
@@ -1008,6 +1013,29 @@ class ProxyBackendSession(Session):
             self._frontend._forward(msg)
 
 
+def _select_proxy_authmethod(backend_config: Dict[str, Any]) -> Optional[str]:
+    """
+    Select the proxy->backend authmethod from the backend connection configuration.
+
+    The oracle-free WAMP-Cryptosign2 proxy authmethod (``cryptosign2-proxy``) is preferred
+    over the legacy ``cryptosign-proxy`` (kept as a negotiated fallback for a pre-#2458
+    backend in a mixed-version cluster), then ``anonymous-proxy`` (which the callers only
+    permit over a Unix domain socket). Returns the authmethod name, or ``None`` if the
+    configuration offers no proxy authmethod this node can use.
+
+    crossbar #2458 (leg C4 of the node-key signing-oracle sweep, GHSA-c6c2-36h5-gwm3 /
+    wamp-proto#585).
+    """
+    auth = backend_config.get("auth") if "auth" in backend_config else None
+    if auth and "cryptosign2-proxy" in auth:
+        return "cryptosign2-proxy"
+    if auth and "cryptosign-proxy" in auth:
+        return "cryptosign-proxy"
+    if not auth or "anonymous-proxy" in auth:
+        return "anonymous-proxy"
+    return None
+
+
 def make_backend_connection(
     reactor: ReactorBase,
     controller: "ProxyController",
@@ -1023,7 +1051,7 @@ def make_backend_connection(
         .. code-block:: json
             {
                 'auth': {
-                    'cryptosign-proxy': {
+                    'cryptosign2-proxy': {
                         'type': 'static'
                     }
                 },
@@ -1077,28 +1105,25 @@ def make_backend_connection(
             authextra=pformat(authextra),
         )
 
-        # if auth is configured and includes "cryptosign-proxy", always prefer
-        # that and connect to the backend node authenticating with WAMP-cryptosign
-        # using the connecting proxy node's key
-        #
-        # authentication via WAMP-cryptosign SHOULD always be possible with the backend node
-        #
-        if "auth" in backend_config and "cryptosign-proxy" in backend_config["auth"]:
-            session.add_authenticator(
-                create_authenticator("cryptosign-proxy", privkey=key["hex"], authextra=authextra)
-            )
+        # select the proxy->backend authmethod, preferring the oracle-free cryptosign2-proxy
+        # (crossbar #2458) over legacy cryptosign-proxy, then anonymous-proxy
+        authmethod = _select_proxy_authmethod(backend_config)
+
+        # authenticate with the connecting proxy node's key (WAMP-Cryptosign2, or legacy
+        # WAMP-cryptosign for a pre-#2458 backend). cryptosign-based authentication SHOULD
+        # always be possible with the backend node.
+        if authmethod in ("cryptosign2-proxy", "cryptosign-proxy"):
+            session.add_authenticator(create_authenticator(authmethod, privkey=key["hex"], authextra=authextra))
             log.debug(
-                "{func} using cryptosign-proxy authenticator for backend connection, authextra=\n{authextra}",
+                "{func} using {authmethod} authenticator for backend connection, authextra=\n{authextra}",
                 func=hltype(make_backend_connection),
+                authmethod=authmethod,
                 authextra=pformat(authextra),
             )
 
-        # if auth is not configured, or is configured and includes "anonymous-proxy",
-        # try to connect to the backend node authenticating with WAMP-anonymous
+        # WAMP-anonymous MAY be possible with the backend node if enabled.
         #
-        # authentication via WAMP-anonymous MAY be possible with the backend node if enabled
-        #
-        elif "auth" not in backend_config or "anonymous-proxy" in backend_config["auth"]:
+        elif authmethod == "anonymous-proxy":
             # IMPORTANT: this is security sensitive! we only allow anonymous proxy
             # locally on a host, that is, when the transport type is Unix domain socket
             if backend_config["transport"]["endpoint"]["type"] == "unix":
@@ -1231,20 +1256,18 @@ def make_service_session(
     # authid of the connecting backend (proxy service) session is this proxy node's ID
     backend_authid = controller.node_id
 
-    # if auth is configured and includes "cryptosign-proxy", always prefer
-    # that and connect to the backend node authenticating with WAMP-cryptosign
-    # using the connecting proxy node's key
-    #
-    # authentication via WAMP-cryptosign SHOULD always be possible with the backend node
-    #
-    if "auth" in backend_config and "cryptosign-proxy" in backend_config["auth"]:
-        # we will do cryptosign authentication to any backend node
+    # select the proxy->backend authmethod, preferring the oracle-free cryptosign2-proxy
+    # (crossbar #2458) over legacy cryptosign-proxy, then anonymous-proxy
+    authmethod = _select_proxy_authmethod(backend_config)
 
-        # FIXME: get node private key from this proxy node
+    # authenticate with the connecting proxy node's key (WAMP-Cryptosign2, or legacy
+    # WAMP-cryptosign for a pre-#2458 backend). cryptosign-based authentication SHOULD
+    # always be possible with the backend node.
+    if authmethod in ("cryptosign2-proxy", "cryptosign-proxy"):
         node_privkey = _read_node_key(cbdir, private=True)["hex"]
 
         authentication = {
-            "cryptosign-proxy": {
+            authmethod: {
                 "privkey": node_privkey,
                 "authid": backend_authid,
                 "authextra": {
@@ -1256,12 +1279,9 @@ def make_service_session(
             }
         }
 
-    # if auth is not configured, or is configured and includes "anonymous-proxy",
-    # try to connect to the backend node authenticating with WAMP-anonymous
+    # WAMP-anonymous MAY be possible with the backend node if enabled.
     #
-    # authentication via WAMP-anonymous MAY be possible with the backend node if enabled
-    #
-    elif "auth" not in backend_config or "anonymous-proxy" in backend_config["auth"]:
+    elif authmethod == "anonymous-proxy":
         # IMPORTANT: this is security sensitive! we only allow anonymous proxy
         # locally on a host, that is, when the transport type is Unix domain socket
         if backend_config["transport"]["endpoint"]["type"] == "unix":
@@ -1533,7 +1553,7 @@ class ProxyConnection(object):
                     "serializer": "cbor"
                 },
                 "auth": {
-                    "cryptosign-proxy": {
+                    "cryptosign2-proxy": {
                         "type": "static"
                     }
                 }
