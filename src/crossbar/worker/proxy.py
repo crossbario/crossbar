@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional, Set, Tuple
 from autobahn import util, wamp
 from autobahn.twisted.component import Component, _create_transport_endpoint, _create_transport_factory
 from autobahn.twisted.wamp import ApplicationSession, Session
-from autobahn.wamp import cryptosign, message, types
+from autobahn.wamp import message, types
 from autobahn.wamp.auth import create_authenticator
 from autobahn.wamp.component import _create_transport
 from autobahn.wamp.exception import ApplicationError, ProtocolError, TransportLost
@@ -377,6 +377,16 @@ class ProxyFrontendSession(object):
                     "proxy_authextra": accept.authextra or {},
                 }
 
+                # WAMP-Cryptosign2 requires the nonce of the authenticator (and the channel binding
+                # type, if any) in HELLO, as the authenticator will bind both in its proof
+                if "cryptosign2-proxy" in backend._authenticators:
+                    authenticator = backend._authenticators["cryptosign2-proxy"]
+                    # resolves the channel binding type for the TLS version of the backend connection
+                    authenticator.on_connect(backend)
+                    for attr in ["nonce", "channel_binding"]:
+                        if attr in authenticator.authextra:
+                            authextra[attr] = authenticator.authextra[attr]
+
                 # get marshalled transport details for this proxy frontend session
                 if self.transport.transport_details:
                     # IMPORTANT: this attribute "transport" is in addition to _other_ attributes that
@@ -398,7 +408,7 @@ class ProxyFrontendSession(object):
                     proxy_realm=hlid(authextra["proxy_realm"]),
                 )
 
-                # now join WAMP session, which might first start WAMP authentication (for authmethod "cryptosign-proxy")
+                # now join WAMP session, which might first start WAMP authentication (for authmethods "cryptosign2-proxy" and "cryptosign-proxy")
                 backend.join(accept.realm, authmethods=authmethods, authid=backend_authid, authextra=authextra)
 
                 def backend_joined(session, details):
@@ -953,11 +963,6 @@ class ProxyBackendSession(Session):
         self.log.debug("{func}(challenge={})", func=hltype(self.onChallenge), challenge=challenge)
         if challenge.method == "cryptosign-proxy":
             return super(ProxyBackendSession, self).onChallenge(types.Challenge("cryptosign", extra=challenge.extra))
-        if challenge.method == "cryptosign2-proxy":
-            # dispatch to the WAMP-Cryptosign2 client authenticator (crossbar #2458): the
-            # proxy->backend leg authenticates with cryptosign2-proxy by default, which is
-            # oracle-free (GHSA-c6c2-36h5-gwm3 / wamp-proto#585)
-            return super(ProxyBackendSession, self).onChallenge(types.Challenge("cryptosign2", extra=challenge.extra))
 
         return super(ProxyBackendSession, self).onChallenge(challenge)
 
@@ -1036,6 +1041,18 @@ def _select_proxy_authmethod(backend_config: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _proxy_channel_binding(backend_config: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Get the authextra to request TLS channel binding on a proxy->backend connection which is
+    configured with ``"channel_binding": "required"`` for ``cryptosign2-proxy``. The
+    authenticator then selects the type matching the TLS version, and fails without TLS.
+    """
+    auth = backend_config.get("auth", None) or {}
+    if (auth.get("cryptosign2-proxy", None) or {}).get("channel_binding", "optional") == "required":
+        return {"channel_binding": "tls-unique"}
+    return {}
+
+
 def make_backend_connection(
     reactor: ReactorBase,
     controller: "ProxyController",
@@ -1098,7 +1115,7 @@ def make_backend_connection(
         # this is our WAMP session to the backend
         session = ProxyBackendSession()
 
-        authextra = {}
+        authextra = _proxy_channel_binding(backend_config)
         log.debug(
             "{func}::create_session() connecting to backend with authextra=\n{authextra}",
             func=hltype(make_backend_connection),
@@ -1173,66 +1190,6 @@ def make_backend_connection(
     return ready
 
 
-class AuthenticatorSession(ApplicationSession):
-    # when running over TLS, require TLS channel binding
-    # CHANNEL_BINDING = 'tls-unique'
-    CHANNEL_BINDING = None
-
-    def __init__(self, config=None):
-        ApplicationSession.__init__(self, config)
-
-        # load the client private key (raw format)
-        try:
-            assert config is not None and config.extra is not None
-            self._key = cryptosign.CryptosignKey.from_bytes(config.extra["key"])
-        except:
-            self.log.failure()
-            if self.is_attached():
-                self.leave()
-        else:
-            self.log.info(
-                "{func} client public key loaded: {pubkey}",
-                pubkey=hlval(self._key.public_key()),
-                func=hltype(self.__init__),
-            )
-
-    def onConnect(self):
-        extra = {
-            "pubkey": self._key.public_key(),
-        }
-        assert self.config.extra is not None
-        self.join(
-            self.config.realm,
-            authmethods=["cryptosign"],
-            authid=self.config.extra.get("authid", None),
-            authextra=extra,
-        )
-
-    async def onChallenge(self, challenge):
-        try:
-            channel_id_type = self.CHANNEL_BINDING
-            assert self.transport is not None
-            channel_id = self.transport.transport_details.channel_id.get(self.CHANNEL_BINDING, None)
-            signed_challenge = await self._key.sign_challenge(
-                challenge, channel_id=channel_id, channel_id_type=channel_id_type
-            )
-            return signed_challenge
-        except:
-            self.log.failure()
-            raise
-
-    def onJoin(self, details):
-        if self.config.extra["ready"]:
-            self.config.extra["ready"].callback(self)
-            self.config.extra["ready"] = None
-
-    def onLeave(self, details):
-        self.log.info("{func} session closed (details={details})", details=details, func=hltype(self.onDisconnect))
-
-    def onDisconnect(self):
-        self.log.info("{func} connection closed", func=hltype(self.onDisconnect))
-
-
 def make_service_session(
     reactor: ReactorBase, controller: "ProxyController", backend_config: Dict[str, Any], realm: str, authrole: str
 ) -> Deferred:
@@ -1270,12 +1227,13 @@ def make_service_session(
             authmethod: {
                 "privkey": node_privkey,
                 "authid": backend_authid,
-                "authextra": {
-                    "proxy_realm": realm,
-                    "proxy_authid": proxy_authid,
-                    "proxy_authrole": authrole,
-                    "proxy_authextra": None,
-                },
+                "authextra": dict(
+                    _proxy_channel_binding(backend_config) if authmethod == "cryptosign2-proxy" else {},
+                    proxy_realm=realm,
+                    proxy_authid=proxy_authid,
+                    proxy_authrole=authrole,
+                    proxy_authextra=None,
+                ),
             }
         }
 

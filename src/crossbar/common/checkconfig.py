@@ -669,6 +669,26 @@ def check_transport_auth_cryptosign(config):
         raise InvalidConfigException("logic error")
 
 
+def check_transport_auth_cryptosign2_proxy(config):
+    """
+    Check a WAMP-Cryptosign2 proxy configuration item (``cryptosign2-proxy``) of a listening
+    transport. The backend must know the public keys of the proxy nodes that may connect,
+    hence only ``static`` with (non-empty) ``principals`` is supported.
+    """
+    check_transport_auth_cryptosign(config)
+
+    if config["type"] != "static":
+        raise InvalidConfigException(
+            "invalid type '{}' in cryptosign2-proxy configuration - must be 'static'".format(config["type"])
+        )
+
+    if not config.get("principals", None):
+        raise InvalidConfigException(
+            "missing or empty attribute 'principals' in cryptosign2-proxy configuration - the "
+            "public keys of all proxy nodes allowed to connect must be listed"
+        )
+
+
 def check_transport_auth_scram(config):
     """
     Check a WAMP-SCRAM configuration item.
@@ -809,7 +829,7 @@ def check_transport_auth(personality, auth, ignore=[], checks=None):
         "scram": check_transport_auth_scram,
         # FIXME: these are actually not the same as corresponding non-proxied configuration items
         "cryptosign-proxy": check_transport_auth_cryptosign,
-        "cryptosign2-proxy": check_transport_auth_cryptosign,
+        "cryptosign2-proxy": check_transport_auth_cryptosign2_proxy,
         "anonymous-proxy": check_transport_auth_anonymous,
     }
     for k in auth:

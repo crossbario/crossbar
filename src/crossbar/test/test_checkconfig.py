@@ -102,6 +102,35 @@ class CheckCryptosignChannelBindingTests(TestCase):
             checkconfig.check_transport_auth_cryptosign({**self._BASE, "channel_binding": "sometimes"})
 
 
+class CheckCryptosign2ProxyTests(TestCase):
+    """
+    Tests for the ``cryptosign2-proxy`` configuration of a listening transport (#2465).
+    """
+
+    _PRINCIPALS = {"proxy1": {"authorized_keys": ["ab" * 32]}}
+
+    def _check(self, config):
+        checkconfig.check_transport_auth(None, {"cryptosign2-proxy": config})
+
+    def _assert_rejected(self, config, msg):
+        with self.assertRaises(checkconfig.InvalidConfigException) as cm:
+            self._check(config)
+        self.assertIn(msg, str(cm.exception))
+
+    def test_static_principals_accepted(self):
+        self._check({"type": "static", "principals": self._PRINCIPALS})
+        self._check({"type": "static", "principals": self._PRINCIPALS, "channel_binding": "required"})
+
+    def test_principals_required(self):
+        self._assert_rejected({"type": "static"}, "principals")
+        self._assert_rejected({"type": "static", "principals": {}}, "missing or empty attribute 'principals'")
+        self._assert_rejected({"type": "static", "trustroots": {}}, "missing or empty attribute 'principals'")
+
+    def test_only_static_accepted(self):
+        self._assert_rejected({"type": "dynamic", "authenticator": "com.example.auth"}, "must be 'static'")
+        self._assert_rejected({"type": "function", "create": "a.b"}, "must be 'static'")
+
+
 class CheckContainerTests(TestCase):
     """
     Tests for L{crossbar.common.checkconfig.check_container}.

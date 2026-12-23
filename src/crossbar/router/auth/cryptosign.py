@@ -669,6 +669,29 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
             )
         return requested_channel_binding, None
 
+    def _validate_pubkey_and_nonce(self, details: HelloDetails):
+        """
+        Extract the mandatory public key (hex) and 32-byte nonce of the connecting peer
+        from ``HELLO.authextra``: returns ``(pubkey, nonce_client, deny_or_None)``.
+        """
+        # the client's public key `pk_client` (hex), MANDATORY for cryptosign2
+        pubkey = details.authextra.get("pubkey", None) if details.authextra else None
+        if not pubkey:
+            return None, None, Deny(message="cryptosign2 requires 'pubkey' in HELLO.authextra")
+
+        # the client's MANDATORY 32-byte nonce `n_c` (hex) - security-critical (D5)
+        nonce_client_hex = details.authextra.get("nonce", None) if details.authextra else None
+        if not nonce_client_hex:
+            return None, None, Deny(message="cryptosign2 requires a client 'nonce' in HELLO.authextra")
+        try:
+            nonce_client = binascii.a2b_hex(nonce_client_hex)
+        except (binascii.Error, ValueError, TypeError):
+            return None, None, Deny(message="invalid 'nonce' in HELLO.authextra - must be hex encoded")
+        if len(nonce_client) != 32:
+            return None, None, Deny(message="invalid 'nonce' in HELLO.authextra - must be 32 bytes")
+
+        return pubkey, nonce_client, None
+
     def _make_cryptosign2_challenge(self, pubkey_hex: str, nonce_client: bytes, requested_channel_binding):
         """
         Produce the oracle-free cryptosign2 CHALLENGE for a resolved principal whose
@@ -736,21 +759,9 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
         if deny:
             return deny
 
-        # the client's public key `pk_client` (hex), MANDATORY for cryptosign2
-        pubkey = details.authextra.get("pubkey", None) if details.authextra else None
-        if not pubkey:
-            return Deny(message="cryptosign2 requires 'pubkey' in HELLO.authextra")
-
-        # the client's MANDATORY 32-byte nonce `n_c` (hex) - security-critical (D5)
-        nonce_client_hex = details.authextra.get("nonce", None) if details.authextra else None
-        if not nonce_client_hex:
-            return Deny(message="cryptosign2 requires a client 'nonce' in HELLO.authextra")
-        try:
-            nonce_client = binascii.a2b_hex(nonce_client_hex)
-        except (binascii.Error, ValueError, TypeError):
-            return Deny(message="invalid 'nonce' in HELLO.authextra - must be hex encoded")
-        if len(nonce_client) != 32:
-            return Deny(message="invalid 'nonce' in HELLO.authextra - must be 32 bytes")
+        pubkey, nonce_client, deny = self._validate_pubkey_and_nonce(details)
+        if deny:
+            return deny
 
         # remember the realm/authid the client requested to join (if any)
         self._realm = realm
@@ -914,11 +925,17 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
             if not cryptosign2_verify(self._verify_key, sig, CRYPTOSIGN2_LABEL_CLIENT, **self._cs2_transcript):
                 return Deny(message="cryptosign2 signature verification failed")
 
-            return self._accept()
+            return self._on_verified()
 
         except Exception as e:
             self.log.failure()
             return Deny(message="INTERNAL ERROR ({})".format(e))
+
+    def _on_verified(self) -> Union[Accept, Deny]:
+        """
+        Called once the peer has proven possession of its private key.
+        """
+        return self._accept()
 
 
 IPendingAuth.register(PendingAuthCryptosign2)
@@ -927,33 +944,62 @@ IPendingAuth.register(PendingAuthCryptosign2)
 class PendingAuthCryptosign2Proxy(PendingAuthCryptosign2):
     """
     Pending WAMP-Cryptosign2 authentication with additions for proxy
-    (authmethod ``cryptosign2-proxy``). Mirrors
-    :class:`PendingAuthCryptosignProxy`: the frontend proxy has already
-    authenticated the actual client, so the principal is taken from the
-    ``proxy_*`` fields in ``details.authextra``.
+    (authmethod ``cryptosign2-proxy``).
+
+    The peer is a *proxy node*, which has already authenticated the actual client and
+    forwards the client's identity in the ``proxy_*`` fields of ``HELLO.authextra``. This
+    identity can only be trusted if the peer is an authorized proxy, so the proxy node
+    itself is authenticated first: its public key must be listed in ``principals``, and it
+    must prove possession of the private key in the regular cryptosign2 handshake. Only then
+    is the forwarded identity applied to the session (crossbar #2465).
     """
 
     log = txaio.make_logger()
     AUTHMETHOD = "cryptosign2-proxy"
 
-    def hello(self, realm, details):
-        # the frontend proxy has ALREADY authenticated the actual client before
-        # connecting to this backend, so the backend connection is accepted as the
-        # principal the proxy forwards in proxy_* - no cryptosign2 challenge is run
-        # here (mirrors PendingAuthCryptosignProxy, which discards the challenge).
+    # the client identity forwarded by the proxy: unverified until _on_verified()
+    _forwarded_principal: Optional[Dict[str, Any]] = None
+
+    def hello(self, realm: str, details: HelloDetails) -> Union[Accept, Deny, Challenge]:
         if not details.authextra:
             return Deny(message="missing required details.authextra")
         for attr in ["proxy_authid", "proxy_authrole", "proxy_realm"]:
             if attr not in details.authextra:
                 return Deny(message="missing required attribute {} in details.authextra".format(attr))
 
-        principal = {
+        requested_channel_binding, deny = self._validate_channel_binding(details)
+        if deny:
+            return deny
+
+        pubkey, nonce_client, deny = self._validate_pubkey_and_nonce(details)
+        if deny:
+            return deny
+
+        # a proxy node is identified by its public key only: the authid it announces (its
+        # node ID) and the realm and role of the principal have no effect
+        if self._config["type"] != "static" or self._pubkey_to_authid is None:
+            return Deny(message="cryptosign2-proxy requires a static configuration with 'principals'")
+        if pubkey not in self._pubkey_to_authid:
+            self.log.warn(
+                "{func} proxy connection denied: public key {pubkey} is not listed in principals",
+                func=hltype(self.hello),
+                pubkey=hlval(pubkey),
+            )
+            return Deny(message="extra.pubkey provided does not match any authorized_keys of the principals")
+        self._authprovider = "static"
+
+        self._forwarded_principal = {
             "realm": details.authextra["proxy_realm"],
             "authid": details.authextra["proxy_authid"],
             "role": details.authextra["proxy_authrole"],
             "extra": details.authextra.get("proxy_authextra", None),
         }
-        error = self._assign_principal(principal)
+
+        return self._make_cryptosign2_challenge(pubkey, nonce_client, requested_channel_binding)
+
+    def _on_verified(self) -> Union[Accept, Deny]:
+        # the peer is an authorized proxy node: now apply the client identity it forwards
+        error = self._assign_principal(self._forwarded_principal)
         if error:
             return error
         return self._accept()
