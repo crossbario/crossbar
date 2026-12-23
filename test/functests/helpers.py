@@ -36,6 +36,8 @@ from autobahn.twisted.wamp import ApplicationRunner, ApplicationSession
 from autobahn.twisted.component import Component
 from autobahn.wamp import cryptosign
 
+from crossbar.common.checkconfig import find_legacy_cryptosign
+
 
 # WAMP-Cryptosign test identity for the #2371 authentication test matrix. This is a
 # deterministic, test-only Ed25519 key pair (seed = b'crossbar-2371-matrix-testkey-32b');
@@ -619,6 +621,14 @@ def start_crossbar(reactor, virtualenv, cbdir, crossbar_config, log_level=False,
     venv_bin = path.dirname(sys.executable)
     exe = path.join(venv_bin, 'crossbar')
     args = [exe, 'start', '--cbdir', cbdir]
+    # The functional test suite deliberately exercises legacy WAMP-Cryptosign
+    # (still supported for migration). Since `crossbar start` now refuses legacy
+    # cryptosign unless opted in (wamp-proto#585 node-key oracle guard), pass
+    # --insecure-legacy ONLY when this config actually configures it - reusing
+    # the node's own detection, so cryptosign2 configs keep starting WITHOUT the
+    # flag and thus positively exercise the guard's accept path.
+    if find_legacy_cryptosign(crossbar_config):
+        args.append('--insecure-legacy')
     if log_level:
         levels = ("critical", "error", "warn", "info", "debug", "failure", "trace")
         if log_level not in levels:
