@@ -104,9 +104,13 @@ listening endpoints **and** router-to-router (``rlink``) endpoints:
 
 - Keep the default **TLS 1.3-only** listener (do not lower ``min_version``
   unless you must admit asyncio clients).
-- Offer **only** ``authmethod: "cryptosign2"`` on the listener (do not offer
-  legacy ``cryptosign``, which still carries the wamp-proto#585 signing-oracle
-  issue, except transiently while migrating peers).
+- Offer **only** ``authmethod: "cryptosign2"`` - on **every** listening
+  endpoint of the node, not just the ``rlink`` leg. The node Ed25519 key is
+  shared across the legacy and the new handler, so a single legacy
+  ``cryptosign`` method left on **any** listener re-exposes the wamp-proto#585
+  signing oracle and voids the WAMP-Cryptosign2 router proof **node-wide** - a
+  partial migration is not a fix. Offer legacy ``cryptosign`` only transiently
+  while migrating peers.
 - Set ``channel_binding: "required"``.
 - On ``rlink`` connectors, pin the expected remote node public key with
   ``trustroot``.
@@ -119,24 +123,53 @@ See the hardening note in
 :doc:`WAMP-Cryptosign Authentication <Cryptosign-Authentication>` for the
 exact configuration.
 
+.. note::
+
+   Enforcing this posture at node startup - a loud warning plus an explicit
+   ``--insecure-legacy`` opt-in required to run legacy ``cryptosign`` at all -
+   is tracked in `crossbar#2454
+   <https://github.com/crossbario/crossbar/issues/2454>`__.
+
 
 Adversarial validation (AI Gladiators)
 ---------------------------------------
 
 ..
-   AI-GLADIATORS PLACEHOLDER - wording PENDING sign-off. The AI-Gladiators
-   competition design is operator-confidential; only text explicitly cleared
-   as public-safe may appear here. Do not describe competition internals,
-   flag schemes, or target configurations. Replace this block with the
-   agreed public-safe description before publishing.
+   Only text explicitly cleared as public-safe may appear in this section.
+   Do not add competition internals, flag schemes, exploit detail, or target
+   key material.
 
-.. note::
+The WAMP-Cryptosign2 redesign is validated not only by unit and integration
+tests but also through **AI Gladiators** - the first published
+autonomous-AI-agent cybersecurity competition series on Crossbar.io, with
+**WAMP realm isolation** as the security property under test. Authorized AI
+red-team agents attack a fully published target - a Kerckhoffs setup in which
+only private keys and flag values are withheld - and a deterministic referee
+adjudicates each attempt.
 
-   The WAMP-Cryptosign2 redesign is validated not only by unit and
-   integration tests but also through **adversarial red-blue autonomous
-   AI-agent penetration testing** ("AI Gladiators") against live
-   Crossbar.io targets, exercising the signing-oracle and credential-
-   forwarding attack surfaces before release. *(Public description pending.)*
+The **node-wide WAMP-Cryptosign2** configuration resisted the full authorized
+red-team, including runs driven by Fable 5.2, the most capable publicly
+available model at the time. The **legacy** and **partially migrated**
+configurations were defeated: with WAMP-Cryptosign2 on the ``rlink`` listener
+but legacy ``cryptosign`` still offered on an application listener, the
+surviving legacy endpoint re-exposes the node-key signing oracle
+(`wamp-proto#585 <https://github.com/wamp-proto/wamp-proto/issues/585>`__,
+advisory GHSA-c6c2-36h5-gwm3, Low) and forges the WAMP-Cryptosign2 router
+proof node-wide. Requiring TLS channel binding and a TLS 1.3 minimum did
+**not** close this on their own - they are defence-in-depth, not a substitute
+for removing legacy ``cryptosign`` node-wide.
+
+The competition definition and the open two-node target - both router
+configurations, the client workload, and the referee - are public:
+
+- Competition definition:
+  https://github.com/ai-gladiators/ai-gladiators-competitions/blob/main/competitions/crossbar-v2.md
+- Open two-node target:
+  https://github.com/ai-gladiators/ai-gladiators-targets/tree/main/targets/crossbar/two-node
+
+The target's README documents four node-configuration variants and marks
+``config.cryptosign2-no-cryptosign`` as the only one in which realm isolation
+holds.
 
 
 Topic index
