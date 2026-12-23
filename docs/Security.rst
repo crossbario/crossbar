@@ -151,6 +151,15 @@ one legacy ``cryptosign`` endpoint anywhere on the node re-exposes that oracle
 node-wide - which is why the hardened posture offers no legacy ``cryptosign``
 anywhere and the startup guard above enforces it.
 
+Crossbar.io's own internal connections authenticate the same way: router-to-router
+(``rlink``) links and the edge→master management uplink use WAMP-Cryptosign2 by
+default. A default Crossbar.io node - edge **or** master - therefore offers no
+legacy ``cryptosign`` anywhere and never signs with the node key via the legacy
+oracle. A ``cryptosign`` opt-in remains for migrating against an older peer (for
+the uplink, ``controller.fabric.authmethod``; for ``rlink``, the link's
+``authmethod``), but a WAMP-Cryptosign2 connection never downgrades to signing a
+legacy challenge.
+
 
 Adversarial validation (AI Gladiators)
 ---------------------------------------
