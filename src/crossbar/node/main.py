@@ -40,7 +40,7 @@ from crossbar._util import (
     lmdb_engine_version,
     term_print,
 )
-from crossbar.common.checkconfig import InvalidConfigException, color_json
+from crossbar.common.checkconfig import InvalidConfigException, color_json, find_legacy_cryptosign
 from crossbar.common.key import _maybe_generate_node_key, _read_node_key, _read_release_key
 from crossbar.node.template import Templates
 from crossbar.worker import main as worker_main
@@ -856,6 +856,44 @@ def _run_command_start(options, reactor, personality):
             config_path=hlid(config_path),
         )
 
+    # node-key signing-oracle guard (wamp-proto#585 / GHSA-c6c2-36h5-gwm3):
+    # legacy WAMP-Cryptosign ("cryptosign") on ANY listening transport or rlink
+    # re-exposes the shared node-key signing oracle node-wide and voids
+    # WAMP-Cryptosign2. Refuse to start unless the operator explicitly opts in
+    # with --insecure-legacy (migration / development / testing only).
+    #
+    legacy_cryptosign = find_legacy_cryptosign(node._config)
+    if legacy_cryptosign:
+        log.warn("")
+        log.warn(hl("!" * 72, color="red", bold=True))
+        log.warn(hl("INSECURE / LEGACY: legacy WAMP-Cryptosign is configured", color="red", bold=True))
+        log.warn(hl("!" * 72, color="red", bold=True))
+        log.warn(
+            "Legacy WAMP-Cryptosign ('cryptosign') re-exposes the pre-authentication "
+            "node-key signing oracle (wamp-proto#585 / GHSA-c6c2-36h5-gwm3). Because the "
+            "node key is shared with WAMP-Cryptosign2, a single legacy 'cryptosign' method "
+            "anywhere on this node voids the WAMP-Cryptosign2 router proof NODE-WIDE."
+        )
+        log.warn("Legacy WAMP-Cryptosign was found at:")
+        for location in legacy_cryptosign:
+            log.warn("  - {location}", location=hl(location, bold=True))
+        log.warn("Migrate these to 'cryptosign2' node-wide. See the Security documentation.")
+        if not options.insecure_legacy:
+            log.error(
+                "Refusing to start with legacy WAMP-Cryptosign configured. Migrate to "
+                "'cryptosign2', or pass --insecure-legacy to start anyway (migration / "
+                "development / testing only, never a secure end state)."
+            )
+            sys.exit(1)
+        log.warn(
+            hl(
+                "Starting anyway because --insecure-legacy was given (NOT a secure end state).",
+                color="red",
+                bold=True,
+            )
+        )
+        log.warn("")
+
     # possibly generate new node key
     #
     if node.secmod is None:
@@ -1135,6 +1173,16 @@ def main(prog, args, reactor, personality):
 
     parser_start.add_argument(
         "--shutdownafter", type=int, default=None, help="Automatically shutdown node after this many seconds."
+    )
+
+    parser_start.add_argument(
+        "--insecure-legacy",
+        action="store_true",
+        default=False,
+        help="Permit starting with legacy WAMP-Cryptosign (authmethod 'cryptosign') configured on a "
+        "listening transport or rlink. Legacy cryptosign re-exposes the node-key signing oracle "
+        "(wamp-proto#585 / GHSA-c6c2-36h5-gwm3) node-wide and voids WAMP-Cryptosign2; this flag is "
+        "for migration, development and testing only, never a secure end state.",
     )
 
     if _HAS_VMPROF:

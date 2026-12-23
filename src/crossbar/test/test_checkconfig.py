@@ -562,3 +562,99 @@ class CheckRawsocketTests(TestCase):
         # the RawSocket split must not narrow WebSocket, which still allows up to
         # 64 MB (a value invalid for RawSocket but valid for WebSocket).
         checkconfig.check_websocket_options({"max_message_size": 32 * 1024 * 1024})
+
+
+class FindLegacyCryptosignTests(TestCase):
+    """
+    Tests for L{crossbar.common.checkconfig.find_legacy_cryptosign} - the
+    node-key signing-oracle guard used by the node start command
+    (wamp-proto#585 / GHSA-c6c2-36h5-gwm3).
+    """
+
+    def test_empty_config(self):
+        self.assertEqual(checkconfig.find_legacy_cryptosign({}), [])
+        self.assertEqual(checkconfig.find_legacy_cryptosign({"workers": []}), [])
+
+    def test_cryptosign2_only_is_clean(self):
+        # a node that offers only cryptosign2 everywhere must produce no findings
+        config = {
+            "workers": [
+                {
+                    "type": "router",
+                    "id": "r1",
+                    "realms": [{"name": "realm1", "rlinks": [{"authmethod": "cryptosign2"}]}],
+                    "transports": [{"type": "rawsocket", "auth": {"cryptosign2": {}, "anonymous": {}}}],
+                }
+            ]
+        }
+        self.assertEqual(checkconfig.find_legacy_cryptosign(config), [])
+
+    def test_legacy_on_plain_listener(self):
+        config = {
+            "workers": [
+                {"type": "router", "id": "r1", "transports": [{"type": "rawsocket", "auth": {"cryptosign": {}}}]}
+            ]
+        }
+        found = checkconfig.find_legacy_cryptosign(config)
+        self.assertEqual(len(found), 1)
+        self.assertIn("auth.cryptosign", found[0])
+
+    def test_legacy_on_nested_universal_transport(self):
+        # the #585 trap: cryptosign2 on an rlink listener but legacy cryptosign
+        # still on the application listener's nested rawsocket + websocket auth
+        config = {
+            "workers": [
+                {
+                    "type": "router",
+                    "id": "r1",
+                    "transports": [
+                        {
+                            "type": "universal",
+                            "rawsocket": {"auth": {"cryptosign": {}}},
+                            "websocket": {"ws": {"type": "websocket", "auth": {"cryptosign": {}}}},
+                        },
+                        {"type": "rawsocket", "auth": {"cryptosign2": {}}},
+                    ],
+                }
+            ]
+        }
+        found = checkconfig.find_legacy_cryptosign(config)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all("cryptosign" in f and "cryptosign2" not in f for f in found))
+
+    def test_legacy_on_nested_web_path(self):
+        config = {
+            "workers": [
+                {
+                    "type": "proxy",
+                    "id": "p1",
+                    "transports": [
+                        {"type": "web", "paths": {"/ws": {"type": "websocket", "auth": {"cryptosign-proxy": {}}}}}
+                    ],
+                }
+            ]
+        }
+        found = checkconfig.find_legacy_cryptosign(config)
+        self.assertEqual(len(found), 1)
+        self.assertIn("cryptosign-proxy", found[0])
+
+    def test_rlink_legacy_optin(self):
+        config = {
+            "workers": [
+                {
+                    "type": "router",
+                    "id": "r1",
+                    "realms": [
+                        {
+                            "name": "realm1",
+                            "rlinks": [{"authmethod": "cryptosign"}, {"authmethod": "cryptosign2"}],
+                        }
+                    ],
+                    "transports": [{"type": "rawsocket", "auth": {"cryptosign2": {}}}],
+                }
+            ]
+        }
+        found = checkconfig.find_legacy_cryptosign(config)
+        # only the legacy rlink is flagged, not the cryptosign2 one
+        self.assertEqual(len(found), 1)
+        self.assertIn("rlinks[0].authmethod=cryptosign", found[0])

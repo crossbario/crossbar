@@ -209,7 +209,15 @@ def _run_crossbar(process_launcher, tmpdir, config):
     # yields/returns (protocol, transport) if we need...
     # (process_launcher actually returns a Deferred of course)
     cb_cmd = path.join(tmpdir, 'bin', 'crossbar')
-    return process_launcher([cb_cmd, 'start', '--cbdir', cbdir], environ)
+    args = [cb_cmd, 'start', '--cbdir', cbdir]
+    # `crossbar start` refuses legacy WAMP-Cryptosign unless opted in (the
+    # wamp-proto#585 node-key oracle guard); pass --insecure-legacy only when
+    # this config actually uses it, so cryptosign2 configs exercise the guard's
+    # accept path without the flag.
+    from crossbar.common.checkconfig import find_legacy_cryptosign
+    if find_legacy_cryptosign(config):
+        args.append('--insecure-legacy')
+    return process_launcher(args, environ)
 
 
 def sequential_ids(prefix):
