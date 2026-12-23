@@ -227,9 +227,71 @@ class TestPendingAuthCryptosign2(unittest.TestCase):
         res = self._hello(pending, self._authextra(pubkey=other))
         self.assertIsInstance(res, Deny)
 
-    def test_dynamic_authenticator_denied(self):
-        pending = cryptosign.PendingAuthCryptosign2(1, TransportDetails(), self.realm_container, {"type": "dynamic"})
-        res = pending.hello("realm1", HelloDetails(authmethods=["cryptosign2"], authextra=self._authextra()))
+    def _dynamic_pending(self, principal):
+        """
+        A cryptosign2 pending-auth backed by a (mocked) dynamic authenticator that returns
+        ``principal``. This is the master management-uplink shape (crossbar #2455, leg C3).
+        """
+        pending = cryptosign.PendingAuthCryptosign2(
+            1,
+            TransportDetails(),
+            self.realm_container,
+            {
+                "type": "dynamic",
+                "authenticator": "com.example.authenticate",
+                "authenticator-realm": "realm1",
+                "authenticator-role": "authenticator",
+            },
+        )
+        # bypass the real authenticator connection/setup
+        pending._init_dynamic_authenticator = lambda: defer.succeed(None)
+        pending._authenticator = "com.example.authenticate"
+        auth_session = mock.Mock()
+        auth_session.call.return_value = defer.succeed(principal)
+        pending._authenticator_session = auth_session
+        return pending
+
+    def test_dynamic_authenticator_roundtrip(self):
+        # the dynamic authenticator resolves the principal; the handler then runs the same
+        # oracle-free cryptosign2 challenge as the static path
+        principal = {"realm": "realm1", "authid": "client1", "role": "frontend", "pubkey": self.pk_client_hex}
+        pending = self._dynamic_pending(principal)
+        authextra = self._authextra()
+        challenge = self._hello(pending, authextra)
+        self.assertIsInstance(challenge, Challenge)
+        self.assertEqual(challenge.method, "cryptosign2")
+        for k in ("nonce", "pubkey", "signature"):
+            self.assertIn(k, challenge.extra)
+
+        transcript = self._client_transcript(authextra, challenge)
+        # the client verifies the ROUTER proof (oracle-free), then returns its CLIENT proof
+        self.assertTrue(
+            cryptosign2_verify(
+                self.node_sk.verify_key,
+                binascii.a2b_hex(challenge.extra["signature"]),
+                CRYPTOSIGN2_LABEL_ROUTER,
+                **transcript,
+            )
+        )
+        sig_c = cryptosign2_sign(self.client_sk, CRYPTOSIGN2_LABEL_CLIENT, **transcript)
+        self.assertIsInstance(pending.authenticate(binascii.b2a_hex(sig_c).decode()), Accept)
+
+    def test_dynamic_authenticator_oracle_not_used(self):
+        # the dynamic path must also never call the unrestricted arbitrary-bytes node signer
+        principal = {"realm": "realm1", "authid": "client1", "role": "frontend", "pubkey": self.pk_client_hex}
+        pending = self._dynamic_pending(principal)
+        self._hello(pending, self._authextra())
+        called = [c.args[0] for c in self.controller.call.call_args_list]
+        self.assertNotIn("crossbar.sign", called)
+        self.assertIn("crossbar.sign_cryptosign2", called)
+
+    def test_dynamic_authenticator_pubkey_mismatch_denied(self):
+        # SECURITY: the authenticator must not be able to swap in a key other than the one the
+        # client proved in HELLO - the handler binds the two and fails closed on mismatch
+        other = binascii.b2a_hex(signing.SigningKey.generate().verify_key.encode()).decode()
+        principal = {"realm": "realm1", "authid": "client1", "role": "frontend", "pubkey": other}
+        pending = self._dynamic_pending(principal)
+        res = self._hello(pending, self._authextra())
         self.assertIsInstance(res, Deny)
 
 
