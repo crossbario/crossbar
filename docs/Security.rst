@@ -125,10 +125,31 @@ exact configuration.
 
 .. note::
 
-   Enforcing this posture at node startup - a loud warning plus an explicit
-   ``--insecure-legacy`` opt-in required to run legacy ``cryptosign`` at all -
-   is tracked in `crossbar#2454
-   <https://github.com/crossbario/crossbar/issues/2454>`__.
+   **Startup guard.** ``crossbar start`` scans the node configuration for legacy
+   ``cryptosign`` on any listening transport (including the nested transports of
+   a ``universal`` transport) and for ``rlink`` legs configured with
+   ``authmethod: "cryptosign"``. If any is found, it prints a prominent
+   ``INSECURE / LEGACY`` warning naming each location and **refuses to start**
+   unless the explicit ``--insecure-legacy`` option is given - which is intended
+   for migration, development and testing only, never a secure end state.
+
+
+The node key and the signing oracle
+-----------------------------------
+
+The node's Ed25519 key is used by Crossbar.io only for WAMP-Cryptosign /
+WAMP-Cryptosign2 authentication. **WAMP-Cryptosign2 is oracle-free by
+construction**: the node key only ever signs a structured transcript the router
+builds itself - a fixed per-direction label, the node's own public key, and the
+authmethod are forced server-side - so it can never be coerced into signing
+attacker-chosen bytes, nor into producing a reflected opposite-direction proof.
+
+Legacy ``cryptosign`` is the one mechanism under which the node key signs
+caller-influenced material; that is the ``wamp-proto#585`` signing oracle
+(advisory GHSA-c6c2-36h5-gwm3). Because the same node key backs both handlers,
+one legacy ``cryptosign`` endpoint anywhere on the node re-exposes that oracle
+node-wide - which is why the hardened posture offers no legacy ``cryptosign``
+anywhere and the startup guard above enforces it.
 
 
 Adversarial validation (AI Gladiators)
