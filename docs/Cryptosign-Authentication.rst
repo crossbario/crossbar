@@ -245,6 +245,44 @@ works on either backend.
     exposure described above. Offer ``cryptosign`` on a listener only for as long
     as a migration needs it, and prefer ``cryptosign2`` everywhere else.
 
+Proxy to backend router connections
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A proxy worker which connects to a backend router worker over TCP authenticates with
+``cryptosign2-proxy``, using the key of its node. The listening transport of the router
+worker must list the public keys (``key.pub``) of all proxy nodes that may connect:
+
+.. code-block:: json
+
+    "auth": {
+        "cryptosign2-proxy": {
+            "type": "static",
+            "principals": {
+                "proxy1": {
+                    "authorized_keys": ["<public key of the proxy node>"]
+                }
+            }
+        }
+    }
+
+and the connection of the proxy worker is configured with:
+
+.. code-block:: json
+
+    "auth": {
+        "cryptosign2-proxy": {
+            "type": "static"
+        }
+    }
+
+The proxy is identified by its public key; the name of the principal is only a label.
+A listed proxy is trusted to forward the identity (realm, authid and authrole) of the
+clients it has authenticated.
+
+The handshake authenticates the proxy, but it does not encrypt the connection. Between
+hosts, use TLS and set ``"channel_binding": "required"`` in **both** places above, which
+binds the authentication to the TLS connection.
+
 Router-to-router links (rlink)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
