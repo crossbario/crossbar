@@ -388,9 +388,11 @@ class ApplicationRealmMonitor(object):
                         "serializer": "cbor",
                     },
                     "auth": {
-                        # must use cryptosign-proxy, NOT anonymous-proxy, since we run
-                        # over TCP, not UDS, and to IP addresses on different hosts
-                        "cryptosign-proxy": {"type": "static"}
+                        # must use a cryptosign proxy authmethod, NOT anonymous-proxy, since we
+                        # run over TCP, not UDS, and to IP addresses on different hosts. Use
+                        # cryptosign2-proxy, which is oracle-free (crossbar #2458 /
+                        # GHSA-c6c2-36h5-gwm3), rather than the legacy cryptosign-proxy.
+                        "cryptosign2-proxy": {"type": "static"}
                     },
                 }
                 connection = yield self._manager._session.call(
@@ -713,8 +715,9 @@ class ApplicationRealmMonitor(object):
                                 },
                                 "serializers": ["cbor"],
                                 "auth": {
-                                    # use cryptosign-proxy authentication for TCP based connections
-                                    "cryptosign-proxy": {"type": "static", "principals": principals}
+                                    # use cryptosign2-proxy authentication for TCP based connections
+                                    # (oracle-free; crossbar #2458, replaces legacy cryptosign-proxy)
+                                    "cryptosign2-proxy": {"type": "static", "principals": principals}
                                 },
                             }
 

@@ -295,5 +295,49 @@ class TestPendingAuthCryptosign2(unittest.TestCase):
         self.assertIsInstance(res, Deny)
 
 
+@unittest.skipUnless(HAS_CRYPTOSIGN, "cryptosign (NaCl) not available")
+class TestPendingAuthCryptosign2Proxy(unittest.TestCase):
+    """
+    The backend accept side of the proxy->backend leg (crossbar #2458, leg C4). The frontend
+    proxy has already authenticated the real client, so cryptosign2-proxy accepts the backend
+    connection from the forwarded proxy_* identity *without issuing a challenge* - the node
+    key never signs on this leg (oracle-free; GHSA-c6c2-36h5-gwm3 / wamp-proto#585).
+    """
+
+    def setUp(self):
+        self.realm_container = mock.Mock()
+        self.realm_container.has_realm.return_value = True
+        self.realm_container.has_role.return_value = True
+        # the proxy handler ignores principals (it accepts from the forwarded proxy_* identity),
+        # but the shared static __init__ requires a principals/trustroots key to be present
+        self.config = {"type": "static", "principals": {}}
+
+    def _pending(self):
+        return cryptosign.PendingAuthCryptosign2Proxy(1, TransportDetails(), self.realm_container, self.config)
+
+    def _proxy_authextra(self, **overrides):
+        extra = {"proxy_realm": "realm1", "proxy_authid": "client1", "proxy_authrole": "frontend"}
+        extra.update(overrides)
+        return extra
+
+    def test_accepts_forwarded_principal_without_challenge(self):
+        res = self._pending().hello(
+            "realm1", HelloDetails(authmethods=["cryptosign2-proxy"], authextra=self._proxy_authextra())
+        )
+        self.assertIsInstance(res, Accept)
+        self.assertNotIsInstance(res, Challenge)
+
+    def test_denies_missing_authextra(self):
+        res = self._pending().hello("realm1", HelloDetails(authmethods=["cryptosign2-proxy"], authextra=None))
+        self.assertIsInstance(res, Deny)
+
+    def test_denies_missing_proxy_fields(self):
+        # proxy_authrole / proxy_authid missing -> Deny
+        res = self._pending().hello(
+            "realm1", HelloDetails(authmethods=["cryptosign2-proxy"], authextra={"proxy_realm": "realm1"})
+        )
+        self.assertIsInstance(res, Deny)
+
+
 if __name__ == "__main__":
     unittest.main()
