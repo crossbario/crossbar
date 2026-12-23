@@ -826,6 +826,63 @@ def check_transport_auth(personality, auth, ignore=[], checks=None):
             )
 
 
+def find_legacy_cryptosign(config):
+    """
+    Scan a node configuration for **legacy WAMP-Cryptosign** authentication
+    (``cryptosign`` / ``cryptosign-proxy``) configured on any listening
+    transport, and for router-to-router links configured with
+    ``authmethod: "cryptosign"``.
+
+    Legacy WAMP-Cryptosign re-exposes the pre-authentication node-key signing
+    oracle (``wamp-proto#585`` / advisory GHSA-c6c2-36h5-gwm3). Because the node
+    key is shared across the legacy and the WAMP-Cryptosign2 handlers, a single
+    legacy ``cryptosign`` method configured anywhere on a node voids the
+    WAMP-Cryptosign2 router proof node-wide. This helper is used by the node
+    start command to detect that posture and require an explicit opt-in.
+
+    :param config: a (already validated) node configuration dict.
+    :returns: a list of human-readable location strings (empty if none found).
+    """
+    findings = []
+    LEGACY = ("cryptosign", "cryptosign-proxy")
+
+    def _scan_auth_blocks(node, path):
+        # recursively collect any dict found under an "auth" key (listener auth
+        # blocks live at transport.auth, transport.rawsocket.auth,
+        # transport.websocket.<ws>.auth, transport.web.paths.<p>.auth, ...)
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                if k == "auth" and isinstance(v, Mapping):
+                    for method in LEGACY:
+                        if method in v:
+                            findings.append("{}.auth.{}".format(path, method))
+                _scan_auth_blocks(v, "{}.{}".format(path, k))
+        elif isinstance(node, (list, tuple)):
+            for i, item in enumerate(node):
+                _scan_auth_blocks(item, "{}[{}]".format(path, i))
+
+    for wi, worker in enumerate(config.get("workers", [])):
+        if not isinstance(worker, Mapping):
+            continue
+        wtype = worker.get("type", "?")
+        wid = worker.get("id", "worker{}".format(wi))
+        wpath = 'worker "{}" ({})'.format(wid, wtype)
+
+        # listening-transport auth, including nested universal transports
+        _scan_auth_blocks(worker.get("transports", []), "{}.transports".format(wpath))
+
+        # rlink connecting side with the legacy-cryptosign opt-in
+        for realm in worker.get("realms", []):
+            if not isinstance(realm, Mapping):
+                continue
+            rname = realm.get("name", "?")
+            for li, rlink in enumerate(realm.get("rlinks", [])):
+                if isinstance(rlink, Mapping) and rlink.get("authmethod") == "cryptosign":
+                    findings.append('{}.realm "{}".rlinks[{}].authmethod=cryptosign'.format(wpath, rname, li))
+
+    return findings
+
+
 def check_cookie_store_memory(store):
     """
     Checking memory-backed cookie store configuration.
