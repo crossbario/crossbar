@@ -23,7 +23,143 @@ from twisted.internet.defer import Deferred
 from crossbar.shell.command import CmdListManagementRealms
 
 
-class ShellClient(ApplicationSession):
+class _Cryptosign2ClientMixin:
+    """
+    WAMP-Cryptosign2 connecting-side helper for the shell's management client sessions.
+
+    The shell authenticates to Crossbar.io Master with the operator's key. The master's
+    management listener authenticates with **WAMP-Cryptosign2** by default (crossbar
+    #2455), which removes the node-key signing oracle on that listener
+    (GHSA-c6c2-36h5-gwm3 / wamp-proto#585). cryptosign2 is mutual: this client verifies
+    the master's proof over the ROUTER-labeled transcript and returns its own 64-byte
+    detached CLIENT proof, signed in-process with the operator key. Legacy "cryptosign"
+    remains selectable (``extra["authmethod"] = "cryptosign"``) for a pre-#2455 master.
+    """
+
+    def _cs2_resolve_channel_binding(self):
+        # select the TLS channel binding by negotiated TLS version: "tls-exporter" (RFC 9266)
+        # on TLS 1.3, "tls-unique" (RFC 5929) on TLS <= 1.2, none without a TLS channel ID (#2037)
+        channel_id_map = self.transport.transport_details.channel_id or {}
+        return (
+            "tls-exporter"
+            if "tls-exporter" in channel_id_map
+            else "tls-unique"
+            if "tls-unique" in channel_id_map
+            else None
+        )
+
+    def _cs2_authextra(self):
+        """
+        Build HELLO.authextra for the configured management-uplink authmethod (default
+        ``cryptosign2``). Sets ``self._channel_binding``, ``self._mgmt_authmethod``,
+        ``self._pubkey`` and ``self._nonce_client`` for use in onChallenge.
+        """
+        assert self.config.extra is not None
+        self._channel_binding = self._cs2_resolve_channel_binding()
+        self._mgmt_authmethod = self.config.extra.get("authmethod_cryptosign") or "cryptosign2"
+        self._pubkey = binascii.a2b_hex(self._key.public_key())
+
+        extra = {
+            # forward the client pubkey: this lets the router identify us by key
+            "pubkey": self._key.public_key(),
+            "channel_binding": self._channel_binding,
+        }
+        if self._mgmt_authmethod == "cryptosign2":
+            # the MANDATORY 32-byte client nonce (cryptosign2 D5, security-critical)
+            self._nonce_client = os.urandom(32)
+            extra["nonce"] = binascii.b2a_hex(self._nonce_client).decode()
+        else:
+            # legacy cryptosign (migration opt-in): historical placeholders
+            self._nonce_client = None
+            extra["trustroot"] = self.config.extra.get("trustroot", None)
+            extra["challenge"] = self.config.extra.get("challenge", None)
+
+        # used for user login/registration activation code
+        for k in ["activation_code", "request_new_activation_code"]:
+            if k in self.config.extra and self.config.extra[k]:
+                extra[k] = self.config.extra[k]
+        return extra
+
+    def _cs2_onchallenge(self, challenge):
+        """Verify the master proof (cryptosign2) and return the client proof, or sign the legacy challenge."""
+        # downgrade guard: never sign a method other than the one we requested
+        if challenge.method != self._mgmt_authmethod:
+            raise Exception(
+                "internal error: we asked to authenticate using {!r}, but now received a challenge for {}".format(
+                    self._mgmt_authmethod, challenge.method
+                )
+            )
+
+        channel_id_type = self._channel_binding
+        channel_id_map = self.transport.transport_details.channel_id or {}
+        channel_id = channel_id_map.get(channel_id_type, None) if channel_id_type else None
+
+        if challenge.method == "cryptosign2":
+            from autobahn.wamp.cryptosign import (
+                CRYPTOSIGN2_LABEL_CLIENT,
+                CRYPTOSIGN2_LABEL_ROUTER,
+                CryptosignKey,
+                cryptosign2_digest,
+            )
+
+            extra = challenge.extra or {}
+            for k in ("nonce", "pubkey", "signature"):
+                if k not in extra:
+                    raise Exception("cryptosign2 CHALLENGE is missing '{}'".format(k))
+            nonce_router = binascii.a2b_hex(extra["nonce"])
+            pubkey_router = binascii.a2b_hex(extra["pubkey"])
+            sig_router = binascii.a2b_hex(extra["signature"])
+
+            # anchor the master key against a configured trustroot pin (if any)
+            trustroot = self.config.extra.get("trustroot", None)
+            if trustroot is not None and extra["pubkey"] != trustroot:
+                raise Exception("cryptosign2 master pubkey does not match the configured trustroot")
+
+            # the channel-binding TYPE is bound in the transcript and must agree
+            confirmed = extra.get("channel_binding", None)
+            cb_type = self._channel_binding or None
+            if cb_type != (confirmed or None):
+                raise Exception(
+                    "cryptosign2 channel-binding type mismatch (client {!r} vs router {!r})".format(cb_type, confirmed)
+                )
+            if cb_type and channel_id is None:
+                raise Exception(
+                    "cryptosign2 channel binding {!r} requested but the transport provides no matching "
+                    "channel id".format(cb_type)
+                )
+
+            transcript = dict(
+                channel_binding=cb_type,
+                channel_id=channel_id,
+                pubkey_router=pubkey_router,
+                nonce_router=nonce_router,
+                nonce_client=self._nonce_client,
+            )
+
+            # verify the master's ROUTER proof, ABORT on failure
+            router_key = CryptosignKey.from_pubkey(pubkey_router)
+            if not router_key.verify_cryptosign2(
+                sig_router,
+                CRYPTOSIGN2_LABEL_ROUTER,
+                pubkey_client=self._pubkey,
+                authmethod="cryptosign2",
+                **transcript,
+            ):
+                raise Exception("cryptosign2 master proof verification failed")
+
+            # sign the CLIENT proof in-process with the operator key (CLIENT label and our
+            # own pubkey_client forced; never caller-chosen bytes)
+            fields = dict(transcript, pubkey_client=self._pubkey, authmethod="cryptosign2")
+            digest = cryptosign2_digest(CRYPTOSIGN2_LABEL_CLIENT, **fields)
+            signed = self._key.sign(digest)
+            signed.addCallback(lambda sig: binascii.b2a_hex(sig).decode())
+            return signed
+
+        # legacy cryptosign (migration opt-in)
+        return self._key.sign_challenge(challenge, channel_id=channel_id, channel_id_type=channel_id_type)
+
+
+class ShellClient(_Cryptosign2ClientMixin, ApplicationSession):
     """
     Management CLI application session.
     """
@@ -36,45 +172,12 @@ class ShellClient(ApplicationSession):
         self._command = self.config.extra.get("command", None)
         self._main = self.config.extra.get("main", None)
 
-        # select the TLS channel binding by negotiated TLS version: "tls-exporter" (RFC 9266) on
-        # TLS 1.3, "tls-unique" (RFC 5929) on TLS <= 1.2, none without a TLS channel ID (#2037)
-        channel_id_map = self.transport.transport_details.channel_id or {}
-        self._channel_binding = (
-            "tls-exporter"
-            if "tls-exporter" in channel_id_map
-            else "tls-unique"
-            if "tls-unique" in channel_id_map
-            else None
-        )
-
-        # authentication extra information for wamp-cryptosign
-        #
-        extra = {
-            # forward the client pubkey: this allows us to omit authid as
-            # the router can identify us with the pubkey already
-            "pubkey": self._key.public_key(),
-            # not yet implemented. a public key the router should provide
-            # a trustchain for it's public key. the trustroot can eg be
-            # hard-coded in the client, or come from a command line option.
-            "trustroot": self.config.extra.get("trustroot", None),
-            # not yet implemented. for authenticating the router, this
-            # challenge will need to be signed by the router and send back
-            # in AUTHENTICATE for client to verify. A string with a hex
-            # encoded 32 bytes random value.
-            "challenge": self.config.extra.get("challenge", None),
-            # use TLS channel binding
-            "channel_binding": self._channel_binding,
-        }
-
-        # used for user login/registration activation code
-        for k in ["activation_code", "request_new_activation_code"]:
-            if k in self.config.extra and self.config.extra[k]:
-                extra[k] = self.config.extra[k]
+        extra = self._cs2_authextra()
 
         # now request to join ..
         self.join(
             self.config.realm,
-            authmethods=["cryptosign"],
+            authmethods=[self._mgmt_authmethod],
             authid=self.config.extra.get("authid", None),
             authrole=self.config.extra.get("authrole", None),
             authextra=extra,
@@ -83,13 +186,8 @@ class ShellClient(ApplicationSession):
     def onChallenge(self, challenge):  # noqa: N802
         self.log.info("{klass}.onChallenge(challenge={challenge})", klass=self.__class__.__name__, challenge=challenge)
 
-        # sign and send back the challenge with our private key.
         try:
-            assert self.config.extra is not None
-            channel_id_type = self._channel_binding
-            assert self.transport is not None
-            channel_id = self.transport.transport_details.channel_id.get(channel_id_type, None)
-            sig = self._key.sign_challenge(challenge, channel_id=channel_id, channel_id_type=channel_id_type)
+            sig = self._cs2_onchallenge(challenge)
         except Exception as e:
             self.log.failure()
             self.leave(ApplicationError.AUTHENTICATION_FAILED, str(e))
@@ -171,47 +269,23 @@ class ShellClient(ApplicationSession):
                 reactor.stop()
 
 
-class ManagementClientSession(ApplicationSession):
+class ManagementClientSession(_Cryptosign2ClientMixin, ApplicationSession):
     def onConnect(self):
         self._key = self.config.extra["key"]
         assert self.config.extra is not None
 
-        # select the TLS channel binding by negotiated TLS version: "tls-exporter" (RFC 9266) on
-        # TLS 1.3, "tls-unique" (RFC 5929) on TLS <= 1.2, none without a TLS channel ID (#2037)
-        channel_id_map = self.transport.transport_details.channel_id or {}
-        self._channel_binding = (
-            "tls-exporter"
-            if "tls-exporter" in channel_id_map
-            else "tls-unique"
-            if "tls-unique" in channel_id_map
-            else None
-        )
-
-        extra = {
-            "pubkey": self._key.public_key(),
-            "trustroot": self.config.extra.get("trustroot", None),
-            "challenge": self.config.extra.get("challenge", None),
-            "channel_binding": self._channel_binding,
-        }
-        for k in ["activation_code", "request_new_activation_code"]:
-            if k in self.config.extra and self.config.extra[k]:
-                extra[k] = self.config.extra[k]
+        extra = self._cs2_authextra()
 
         self.join(
             self.config.realm,
-            authmethods=["cryptosign"],
+            authmethods=[self._mgmt_authmethod],
             authid=self.config.extra.get("authid", None),
             authrole=self.config.extra.get("authrole", None),
             authextra=extra,
         )
 
     def onChallenge(self, challenge):
-        assert self.config.extra is not None
-        channel_id_type = self._channel_binding
-        assert self.transport is not None
-        channel_id = self.transport.transport_details.channel_id.get(channel_id_type, None)
-        sig = self._key.sign_challenge(challenge, channel_id=channel_id, channel_id_type=channel_id_type)
-        return sig
+        return self._cs2_onchallenge(challenge)
 
     def onJoin(self, details):
         if "ready" in self.config.extra:

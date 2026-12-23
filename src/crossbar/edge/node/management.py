@@ -5,6 +5,8 @@
 #
 ##############################################################################
 
+import binascii
+import os
 import pprint
 from typing import Optional
 
@@ -53,10 +55,26 @@ class NodeManagementSession(ApplicationSession):
         # the TLS channel binding requested when joining (if any)
         self._channel_binding: Optional[str] = None
 
+        # WAMP-Cryptosign2 connecting-side state (crossbar #2455, management uplink leg C3):
+        # the mandatory 32-byte client nonce n_c (generated in onConnect, reused when the
+        # transcript is rebuilt in onChallenge), this node's own public key (binary, filled
+        # in onConnect), and the optional trustroot pin of the expected master public key.
+        self._nonce_client: Optional[bytes] = None
+        self._pubkey: Optional[bytes] = None
+        _extra = self.config.extra if self.config else None
+        self._trustroot: Optional[str] = _extra.get("trustroot", None) if _extra else None
+        # the authmethod the uplink requests: cryptosign2 (default) or the legacy
+        # "cryptosign" migration opt-in (for connecting to a pre-#2455 master)
+        self._mgmt_authmethod: str = (_extra.get("authmethod") if _extra else None) or "cryptosign2"
+
     def onConnect(self):
         self.log.debug("{klass}.onConnect()", klass=self.__class__.__name__)
 
-        # we're connected, now authenticate using wamp-cryptosign ..
+        # we're connected, now authenticate. The management uplink authenticates with
+        # WAMP-Cryptosign2 by default (crossbar #2455): it removes the node-key signing
+        # oracle on this client-direction leg (GHSA-c6c2-36h5-gwm3 / wamp-proto#585).
+        # Legacy "cryptosign" is an explicit, auditable migration opt-in (for connecting
+        # to a pre-#2455 master), selected via the controller.fabric `authmethod` option.
 
         # request TLS channel binding on a transport with a TLS channel ID
         channel_id_map = self.transport.transport_details.channel_id or {}
@@ -70,58 +88,148 @@ class NodeManagementSession(ApplicationSession):
             else None
         )
 
+        node = self.config.extra["node"]
+        # this node's own cryptosign public key (the node Ed25519 key, secmod[1])
+        pubkey_hex = node.secmod[1].public_key(binary=False)
+        self._pubkey = binascii.a2b_hex(pubkey_hex)
+
         extra = {
             # forward the client pubkey: this allows us to omit authid as
             # the router can identify us with the pubkey already
-            "pubkey": self.config.extra["node"].secmod[1].public_key(binary=False),
-            # not yet implemented. a public key the router should provide
-            # a trustchain for it's public key. the trustroot can eg be
-            # hard-coded in the client, or come from a command line option.
-            "trustroot": None,
-            # not yet implemented. for authenticating the router, this
-            # challenge will need to be signed by the router and send back
-            # in AUTHENTICATE for client to verify. A string with a hex
-            # encoded 32 bytes random value.
-            "challenge": None,
+            "pubkey": pubkey_hex,
             # https://tools.ietf.org/html/rfc5929
             "channel_binding": self._channel_binding,
         }
+
+        if self._mgmt_authmethod == "cryptosign2":
+            # the MANDATORY 32-byte client nonce n_c (cryptosign2 D5, security-critical):
+            # generated once here and reused when the transcript is rebuilt in onChallenge.
+            # The master is authenticated back to us by its proof over the ROUTER-labeled
+            # transcript, verified in onChallenge.
+            self._nonce_client = os.urandom(32)
+            extra["nonce"] = binascii.b2a_hex(self._nonce_client).decode()
+        else:
+            # legacy cryptosign (migration opt-in): historical authextra shape, with the
+            # never-implemented router-auth placeholders left as-is
+            extra["trustroot"] = None
+            extra["challenge"] = None
 
         # now request to join. the authrole==node is mandatory. the actual realm
         # we're joined to is decided by Crossbar.io Master, and hence we
         # must not provide that. Same holds for authid (also auto-assigned).
         # the authid assigned will (also) be used as the node_id
-        self.join(realm=None, authrole="node", authmethods=["cryptosign"], authextra=extra)
+        self.join(realm=None, authrole="node", authmethods=[self._mgmt_authmethod], authextra=extra)
 
     def onChallenge(self, challenge):
         self.log.debug(
             "{klass}.onChallenge(challenge={challenge})", klass=self.__class__.__name__, challenge=challenge
         )
 
-        if challenge.method == "cryptosign":
-            # alright, we've got a challenge from the router.
+        # refuse any challenge for a method other than the one we requested: a cryptosign2
+        # uplink must never be downgraded into signing a legacy cryptosign challenge (which
+        # would re-expose the node-key signing oracle), and vice versa.
+        if challenge.method != self._mgmt_authmethod:
+            raise Exception(
+                "internal error: we asked to authenticate using {!r}, but now received a challenge for {}".format(
+                    self._mgmt_authmethod, challenge.method
+                )
+            )
 
-            # not yet implemented. check the trustchain the router provided against
-            # our trustroot, and check the signature provided by the
-            # router for our previous challenge. if both are ok, everything
-            # is fine - the router is authentic wrt our trustroot.
+        node = self.config.extra["node"]
 
-            # sign the challenge with our private key.
+        if challenge.method == "cryptosign2":
+            # WAMP-Cryptosign2 mutual authentication (crossbar #2455). We verify the master's
+            # proof over the ROUTER-labeled transcript (this authenticates the master to us),
+            # then return our 64-byte detached CLIENT proof, signed in-process with the node
+            # key. Signing is oracle-free by construction: the CLIENT label and our own
+            # pubkey_client are forced, and the digest is computed over structured fields -
+            # exactly as the node controller's crossbar.sign_cryptosign2_client does.
+            from autobahn.wamp.cryptosign import (
+                CRYPTOSIGN2_LABEL_CLIENT,
+                CRYPTOSIGN2_LABEL_ROUTER,
+                CryptosignKey,
+                cryptosign2_digest,
+            )
+
+            extra = challenge.extra or {}
+            for k in ("nonce", "pubkey", "signature"):
+                if k not in extra:
+                    raise Exception("cryptosign2 CHALLENGE is missing '{}'".format(k))
+            nonce_router = binascii.a2b_hex(extra["nonce"])
+            pubkey_router = binascii.a2b_hex(extra["pubkey"])
+            sig_router = binascii.a2b_hex(extra["signature"])
+
+            # anchor the master key against the configured trustroot pin (if any): without an
+            # anchor the proof only shows possession of *a* key, not the expected master's
+            if self._trustroot is not None and extra["pubkey"] != self._trustroot:
+                raise Exception("cryptosign2 master pubkey does not match the configured trustroot")
+
+            # the channel-binding TYPE is bound in the transcript and must agree on both
+            # sides; our own resolved type is the source of truth (refuse a master that
+            # confirms a different type - a downgrade seam otherwise)
+            confirmed = extra.get("channel_binding", None)
+            cb_type = self._channel_binding or None
+            if cb_type != (confirmed or None):
+                raise Exception(
+                    "cryptosign2 channel-binding type mismatch (client {!r} vs router {!r})".format(cb_type, confirmed)
+                )
+
+            channel_id = None
+            if cb_type:
+                channel_id_map = self.transport.transport_details.channel_id or {}
+                channel_id = channel_id_map.get(cb_type, None)
+                if channel_id is None:
+                    raise Exception(
+                        "cryptosign2 channel binding {!r} requested but the transport provides no matching "
+                        "channel id".format(cb_type)
+                    )
+
+            # the structured transcript fields both parties bind
+            transcript = dict(
+                channel_binding=cb_type,
+                channel_id=channel_id,
+                pubkey_router=pubkey_router,
+                nonce_router=nonce_router,
+                nonce_client=self._nonce_client,
+            )
+
+            # verify the ROUTER proof over the router-labeled transcript, ABORT on failure
+            # (the client pubkey bound in T is this node's own key)
+            router_key = CryptosignKey.from_pubkey(pubkey_router)
+            if not router_key.verify_cryptosign2(
+                sig_router,
+                CRYPTOSIGN2_LABEL_ROUTER,
+                pubkey_client=self._pubkey,
+                authmethod="cryptosign2",
+                **transcript,
+            ):
+                raise Exception("cryptosign2 master proof verification failed")
+
+            # produce the CLIENT proof in-process with the node key (secmod[1]): force the
+            # CLIENT label + our own pubkey_client + authmethod (never caller-chosen bytes
+            # nor a reflectable router-direction proof)
+            fields = dict(transcript, pubkey_client=self._pubkey, authmethod="cryptosign2")
+            digest = cryptosign2_digest(CRYPTOSIGN2_LABEL_CLIENT, **fields)
+            signed = node.secmod[1].sign(digest)
+            signed.addCallback(lambda sig: binascii.b2a_hex(sig).decode())
+            return signed
+
+        elif challenge.method == "cryptosign":
+            # legacy cryptosign (migration opt-in only). sign the challenge with the node
+            # key and the channel ID of our own connection (when channel binding was requested).
             channel_id_type = self._channel_binding
             channel_id_map = self.transport.transport_details.channel_id or {}
             channel_id = channel_id_map.get(channel_id_type, None) if channel_id_type else None
-            signed_challenge = (
-                self.config.extra["node"]
-                .secmod[1]
-                .sign_challenge(challenge, channel_id=channel_id, channel_id_type=channel_id_type)
+            signed_challenge = node.secmod[1].sign_challenge(
+                challenge, channel_id=channel_id, channel_id_type=channel_id_type
             )
 
             # send back the signed challenge for verification
             return signed_challenge
         else:
             raise Exception(
-                "internal error: we asked to authenticate using wamp-cryptosign, but now received a challenge for {}".format(
-                    challenge.method
+                "internal error: we asked to authenticate using {!r}, but now received a challenge for {}".format(
+                    self._mgmt_authmethod, challenge.method
                 )
             )
 
