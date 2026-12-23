@@ -726,12 +726,26 @@ class FabricNode(node.Node):
                 ssl=optionsForClientTLS(hostname) if hostname else None,
             )
 
+            # the management uplink authmethod + optional trustroot pin (crossbar #2455):
+            # default to WAMP-Cryptosign2, which removes the node-key signing oracle on this
+            # client-direction leg. A legacy "cryptosign" opt-in (for connecting to a pre-#2455
+            # master) and a master trustroot pin may be configured under controller.fabric.
+            mgmt_authmethod = "cryptosign2"
+            mgmt_trustroot = None
+            _fabric_cfg = (self._config or {}).get("controller", {}).get("fabric")
+            if _fabric_cfg:
+                mgmt_authmethod = _fabric_cfg.get("authmethod", "cryptosign2") or "cryptosign2"
+                mgmt_trustroot = _fabric_cfg.get("trustroot", None)
+
             def make(config):
                 # extra info forwarded to CFC client session
                 extra = {
                     "node": self,
                     "on_ready": Deferred(),
                     "on_exit": Deferred(),
+                    # management-uplink authentication (crossbar #2455)
+                    "authmethod": mgmt_authmethod,
+                    "trustroot": mgmt_trustroot,
                 }
 
                 @inlineCallbacks

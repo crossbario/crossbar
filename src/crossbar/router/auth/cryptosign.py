@@ -627,9 +627,12 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
     bytes, and never via the unrestricted ``crossbar.sign`` used by the legacy
     handler (which is left unchanged this release; see issue #2431 / the §5 gate).
 
-    This increment supports the **static principals** authenticator (the rlink and
-    security-proof target). The dynamic authenticator for cryptosign2 is a
-    follow-up (a ``dynamic`` config is denied with a clear message here).
+    The ``static``, ``dynamic`` and ``function`` authenticators are all supported:
+    the static path resolves the principal from the configured ``principals``
+    database, while the dynamic and function paths resolve it via the configured
+    authenticator. All three then run the same oracle-free cryptosign2 challenge
+    (the dynamic path backs the edge->master management uplink, leg C3 of the
+    node-key signing-oracle sweep; crossbar #2455).
     """
 
     log = txaio.make_logger()
@@ -666,67 +669,18 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
             )
         return requested_channel_binding, None
 
-    def hello(self, realm: str, details: HelloDetails) -> Union[Accept, Deny, Challenge]:
-        self.log.info(
-            '{func}::hello(realm="{realm}", authid="{authid}", authrole="{authrole}")',
-            func=hltype(self.hello),
-            realm=hlid(realm),
-            authid=hlid(details.authid),
-            authrole=hlid(details.authrole),
-        )
-
-        if self._config["type"] != "static":
-            return Deny(
-                message="cryptosign2 currently supports only the 'static' authenticator "
-                "(dynamic authenticator support is a follow-up)"
-            )
-
-        requested_channel_binding, deny = self._validate_channel_binding(details)
-        if deny:
-            return deny
-
-        # the client's public key `pk_client` (hex), MANDATORY for cryptosign2
-        pubkey = details.authextra.get("pubkey", None) if details.authextra else None
-        if not pubkey:
-            return Deny(message="cryptosign2 requires 'pubkey' in HELLO.authextra")
-
-        # the client's MANDATORY 32-byte nonce `n_c` (hex) - security-critical (D5)
-        nonce_client_hex = details.authextra.get("nonce", None) if details.authextra else None
-        if not nonce_client_hex:
-            return Deny(message="cryptosign2 requires a client 'nonce' in HELLO.authextra")
-        try:
-            nonce_client = binascii.a2b_hex(nonce_client_hex)
-        except (binascii.Error, ValueError, TypeError):
-            return Deny(message="invalid 'nonce' in HELLO.authextra - must be hex encoded")
-        if len(nonce_client) != 32:
-            return Deny(message="invalid 'nonce' in HELLO.authextra - must be 32 bytes")
-
-        # resolve the principal from the static principals database (reusing the
-        # pubkey->authid map built in __init__); mirrors the legacy static path
-        self._realm = realm
-        self._authid = details.authid
-        if self._pubkey_to_authid is None:
-            return Deny(message="cryptosign2 static authenticator requires 'principals' configuration")
-        if self._authid is None:
-            self._authid = self._pubkey_to_authid.get(pubkey, None)
-            if self._authid is None:
-                return Deny(message="cannot identify client: no authid requested and no principal for pubkey")
-        principals = self._config.get("principals", {})
-        if self._authid not in principals:
-            return Deny(message='no principal with authid "{}" exists'.format(self._authid))
-        principal = principals[self._authid]
-        if pubkey not in principal["authorized_keys"]:
-            return Deny(message="extra.pubkey provided does not match any authorized_keys for the principal")
-
-        error = self._assign_principal(principal)
-        if error:
-            return error
-
-        self._verify_key = VerifyKey(pubkey, encoder=nacl.encoding.HexEncoder)
+    def _make_cryptosign2_challenge(self, pubkey_hex: str, nonce_client: bytes, requested_channel_binding):
+        """
+        Produce the oracle-free cryptosign2 CHALLENGE for a resolved principal whose
+        public key is ``pubkey_hex`` (hex). Shared by the static, dynamic and function
+        authenticators. Returns a Deferred firing the :class:`Challenge` (a controller
+        round-trip signs the ROUTER proof with the node key).
+        """
+        self._verify_key = VerifyKey(pubkey_hex, encoder=nacl.encoding.HexEncoder)
 
         # the router's fresh 32-byte nonce `n_r`
         nonce_router = os.urandom(32)
-        pubkey_client = binascii.a2b_hex(pubkey)
+        pubkey_client = binascii.a2b_hex(pubkey_hex)
 
         # the transcript fields both parties bind; realm/authid/authrole are left
         # unbound this release (optional slots, zero-length - D-T2 option A)
@@ -766,12 +720,178 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
         pubkey_d.addCallback(_on_pubkey_ok)
 
         d = txaio.gather([signature_d, pubkey_d])
-
-        def _on_final(_):
-            return Challenge(self._authmethod, extra)
-
-        d.addCallback(_on_final)
+        d.addCallback(lambda _: Challenge(self._authmethod, extra))
         return d
+
+    def hello(self, realm: str, details: HelloDetails) -> Union[Accept, Deny, Challenge]:
+        self.log.info(
+            '{func}::hello(realm="{realm}", authid="{authid}", authrole="{authrole}")',
+            func=hltype(self.hello),
+            realm=hlid(realm),
+            authid=hlid(details.authid),
+            authrole=hlid(details.authrole),
+        )
+
+        requested_channel_binding, deny = self._validate_channel_binding(details)
+        if deny:
+            return deny
+
+        # the client's public key `pk_client` (hex), MANDATORY for cryptosign2
+        pubkey = details.authextra.get("pubkey", None) if details.authextra else None
+        if not pubkey:
+            return Deny(message="cryptosign2 requires 'pubkey' in HELLO.authextra")
+
+        # the client's MANDATORY 32-byte nonce `n_c` (hex) - security-critical (D5)
+        nonce_client_hex = details.authextra.get("nonce", None) if details.authextra else None
+        if not nonce_client_hex:
+            return Deny(message="cryptosign2 requires a client 'nonce' in HELLO.authextra")
+        try:
+            nonce_client = binascii.a2b_hex(nonce_client_hex)
+        except (binascii.Error, ValueError, TypeError):
+            return Deny(message="invalid 'nonce' in HELLO.authextra - must be hex encoded")
+        if len(nonce_client) != 32:
+            return Deny(message="invalid 'nonce' in HELLO.authextra - must be 32 bytes")
+
+        # remember the realm/authid the client requested to join (if any)
+        self._realm = realm
+        self._authid = details.authid
+
+        if self._config["type"] == "static":
+            self._authprovider = "static"
+
+            # resolve the principal from the static principals database (reusing the
+            # pubkey->authid map built in __init__); mirrors the legacy static path
+            if self._pubkey_to_authid is None:
+                return Deny(message="cryptosign2 static authenticator requires 'principals' configuration")
+            if self._authid is None:
+                self._authid = self._pubkey_to_authid.get(pubkey, None)
+                if self._authid is None:
+                    return Deny(message="cannot identify client: no authid requested and no principal for pubkey")
+            principals = self._config.get("principals", {})
+            if self._authid not in principals:
+                return Deny(message='no principal with authid "{}" exists'.format(self._authid))
+            principal = principals[self._authid]
+            if pubkey not in principal["authorized_keys"]:
+                return Deny(message="extra.pubkey provided does not match any authorized_keys for the principal")
+
+            error = self._assign_principal(principal)
+            if error:
+                return error
+
+            return self._make_cryptosign2_challenge(pubkey, nonce_client, requested_channel_binding)
+
+        elif self._config["type"] == "dynamic":
+            self._authprovider = "dynamic"
+
+            d = Deferred()
+
+            d1 = txaio.as_future(self._init_dynamic_authenticator)
+
+            def initialized(error=None):
+                if error:
+                    d.errback(error)
+                    return
+
+                self._session_details["authmethod"] = self._authmethod  # from AUTHMETHOD, via base
+                self._session_details["authid"] = details.authid
+                self._session_details["authrole"] = details.authrole
+                self._session_details["authextra"] = details.authextra
+
+                assert self._authenticator_session is not None
+                d2 = self._authenticator_session.call(
+                    self._authenticator, realm, details.authid, self._session_details
+                )
+
+                def on_authenticate_ok(principal):
+                    _error = self._assign_principal(principal)
+                    if _error:
+                        d.callback(_error)
+                        return
+
+                    # SECURITY: the key the router challenges and later verifies MUST be the
+                    # public key the client proves possession of in HELLO. The dynamic
+                    # authenticator resolves identity (realm/authid/authrole), but must not be
+                    # able to swap in a different key - bind its returned pubkey to the HELLO
+                    # pubkey and fail closed on any mismatch.
+                    principal_pubkey = principal.get("pubkey", pubkey)
+                    if principal_pubkey != pubkey:
+                        d.callback(Deny(message="cryptosign2: principal pubkey does not match the HELLO pubkey"))
+                        return
+
+                    chal_d = self._make_cryptosign2_challenge(pubkey, nonce_client, requested_channel_binding)
+                    chal_d.addCallbacks(d.callback, d.errback)
+
+                def on_authenticate_error(_error):
+                    try:
+                        d.callback(self._marshal_dynamic_authenticator_error(_error))
+                    except:
+                        self.log.failure()
+                        d.callback(_error)
+
+                d2.addCallbacks(on_authenticate_ok, on_authenticate_error)
+                return d2
+
+            def initialized_error(fail):
+                self.log.failure("Internal error (3): {log_failure.value}", failure=fail)
+                d.errback(fail)
+
+            d1.addCallbacks(initialized, initialized_error)
+
+            return d
+
+        elif self._config["type"] == "function":
+            self._authprovider = "function"
+
+            init_d = txaio.as_future(self._init_function_authenticator)
+
+            def init(_error):
+                if _error:
+                    return _error
+
+                self._session_details["authmethod"] = self._authmethod  # from AUTHMETHOD, via base
+                self._session_details["authid"] = details.authid
+                self._session_details["authrole"] = details.authrole
+                self._session_details["authextra"] = details.authextra
+
+                auth_d = txaio.as_future(self._authenticator, realm, details.authid, self._session_details)
+
+                def on_authenticate_ok(principal):
+                    _error = self._assign_principal(principal)
+                    if _error:
+                        return _error
+
+                    principal_pubkey = principal.get("pubkey", pubkey)
+                    if principal_pubkey != pubkey:
+                        return Deny(message="cryptosign2: principal pubkey does not match the HELLO pubkey")
+
+                    return self._make_cryptosign2_challenge(pubkey, nonce_client, requested_channel_binding)
+
+                def on_authenticate_error(err):
+                    try:
+                        return self._marshal_dynamic_authenticator_error(err)
+                    except Exception as e:
+                        _error = ApplicationError.AUTHENTICATION_FAILED
+                        message = "marshalling of function-based authenticator error return failed: {}".format(e)
+                        self.log.warn(
+                            "{klass}.hello.on_authenticate_error() - {msg}",
+                            klass=self.__class__.__name__,
+                            msg=message,
+                        )
+                        return Deny(_error, message)
+
+                auth_d.addCallbacks(on_authenticate_ok, on_authenticate_error)
+                return auth_d
+
+            init_d.addBoth(init)
+            return init_d
+
+        else:
+            # should not arrive here, as config errors should be caught earlier
+            return Deny(
+                message='invalid authentication configuration (authentication type "{}" is unknown)'.format(
+                    self._config["type"]
+                )
+            )
 
     def authenticate(self, signature: str) -> Union[Accept, Deny]:
         """

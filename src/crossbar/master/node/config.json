@@ -220,7 +220,7 @@
                                     "type": "static",
                                     "role": "public"
                                 },
-                                "cryptosign": {
+                                "cryptosign2": {
                                     "type": "dynamic",
                                     "authenticator": "com.crossbario.fabric.authenticate",
                                     "authenticator-realm": "com.crossbario.fabric",

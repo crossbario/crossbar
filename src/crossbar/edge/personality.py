@@ -177,13 +177,33 @@ def check_controller_fabric(personality, fabric):
         )
 
     for k in fabric:
-        if k not in ["transport", "heartbeat"]:
+        if k not in ["transport", "heartbeat", "authmethod", "trustroot"]:
             raise checkconfig.InvalidConfigException(
                 "encountered unknown attribute '{}' in 'fabric' in controller configuration".format(k)
             )
 
     if "transport" in fabric:
         checkconfig.check_connecting_transport(personality, fabric["transport"])
+
+    # management-uplink authentication (crossbar #2455): the uplink authenticates with
+    # WAMP-Cryptosign2 by default; "cryptosign" is an explicit legacy migration opt-in
+    # (for connecting to a pre-#2455 master). An optional trustroot pins the expected
+    # master (router) public key (hex-encoded 32-byte Ed25519 public key).
+    if "authmethod" in fabric:
+        if fabric["authmethod"] not in ["cryptosign2", "cryptosign"]:
+            raise checkconfig.InvalidConfigException(
+                "invalid 'authmethod' \"{}\" in 'fabric' in controller configuration - "
+                'must be one of "cryptosign2" (default) or "cryptosign" (legacy migration opt-in)'.format(
+                    fabric["authmethod"]
+                )
+            )
+
+    if "trustroot" in fabric and fabric["trustroot"] is not None and not isinstance(fabric["trustroot"], str):
+        raise checkconfig.InvalidConfigException(
+            "invalid type {} for 'trustroot' in 'fabric' in controller configuration - must be a (hex) string".format(
+                type(fabric["trustroot"])
+            )
+        )
 
     if "heartbeat" in fabric:
         heartbeat = fabric["heartbeat"]

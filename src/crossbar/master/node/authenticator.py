@@ -289,18 +289,23 @@ class Authenticator(ApplicationSession):
 
         authmethod = details["authmethod"]
 
-        if authmethod not in ["cryptosign"]:
+        # both legacy WAMP-Cryptosign and WAMP-Cryptosign2 are permitted here: the master
+        # dynamic authenticator only resolves the principal (by node/user public key), which
+        # is identical for both methods; the actual (oracle-free, for cryptosign2) challenge
+        # is run by the router-side pending-auth handler. cryptosign2 removes the node-key
+        # signing oracle on the management uplink (crossbar #2455 / GHSA-c6c2-36h5-gwm3).
+        if authmethod not in ["cryptosign", "cryptosign2"]:
             msg = 'authmethod "{}" not permissible'.format(authmethod)
             raise ApplicationError(
                 Authenticator.ERROR_AUTH_INVALID_PARAMETERS,
                 Authenticator.ERROR_AUTH_INVALID_PARAMETERS_MSG.format(msg),
             )
 
-        if authmethod == "cryptosign":
+        if authmethod in ["cryptosign", "cryptosign2"]:
             # extract mandatory public key
             #
             if "authextra" not in details or "pubkey" not in details["authextra"]:
-                msg = "missing public key in authextra for authmethod cryptosign"
+                msg = "missing public key in authextra for authmethod {}".format(authmethod)
                 raise ApplicationError(
                     Authenticator.ERROR_AUTH_INVALID_PARAMETERS,
                     Authenticator.ERROR_AUTH_INVALID_PARAMETERS_MSG.format(msg),
