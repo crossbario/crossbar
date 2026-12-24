@@ -24,6 +24,7 @@ from txaio import make_logger
 
 from crossbar._util import hlflag, hlid, hltype
 from crossbar.common.authrole import AUTHROLE_RLINK, is_rlink_session
+from crossbar.common.error import ERROR_NETWORK_FAILURE, LINK_LOST_DURING_CALL
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
 
@@ -187,7 +188,7 @@ class Dealer(object):
         """
         # if the caller on an in-flight invocation goes away
         # INTERRUPT the callee if supported
-        is_rlink_session = session._authrole == AUTHROLE_RLINK
+        is_rlink_role = session._authrole == AUTHROLE_RLINK
         if session in self._caller_to_invocations:
             # this needs to update all four places where we track invocations similar to _remove_invoke_request
             outstanding = self._caller_to_invocations.get(session, [])
@@ -255,12 +256,13 @@ class Dealer(object):
                     request=invoke.call.request,
                     session=session._session_id,
                 )
-                reply = message.Error(
-                    message.Call.MESSAGE_TYPE,
-                    invoke.call.request,
-                    ApplicationError.CANCELED,
-                    ["callee disconnected from in-flight request"],
-                )
+                if is_rlink_session(session):
+                    # the callee has not left, only the link to its router is lost (#2467)
+                    error, error_message = ERROR_NETWORK_FAILURE, LINK_LOST_DURING_CALL
+                else:
+                    # WAMP specification: "Callee Leaving During an RPC Invocation"
+                    error, error_message = ApplicationError.CANCELED, "callee disconnected from in-flight request"
+                reply = message.Error(message.Call.MESSAGE_TYPE, invoke.call.request, error, [error_message])
                 # send this directly to the caller's session
                 # (it is possible the caller was disconnected and thus
                 # _transport is None or already closed before we get here)
@@ -269,7 +271,7 @@ class Dealer(object):
                         invoke.caller._transport.send(reply)
                     except Disconnected:
                         self.log.debug(
-                            "skipping CANCELED reply for in-flight INVOKE with id={request} - caller transport already closed",
+                            "skipping ERROR reply for in-flight INVOKE with id={request} - caller transport already closed",
                             request=invoke.id,
                         )
 
@@ -320,7 +322,7 @@ class Dealer(object):
                             )
 
                         if was_last_callee:
-                            if not is_rlink_session:
+                            if not is_rlink_role:
                                 service_session.publish(
                                     "wamp.registration.on_delete",
                                     session._session_id,
