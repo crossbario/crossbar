@@ -669,6 +669,26 @@ def check_transport_auth_cryptosign(config):
         raise InvalidConfigException("logic error")
 
 
+def check_transport_auth_cryptosign2_proxy(config):
+    """
+    Check a WAMP-Cryptosign2 proxy configuration item (``cryptosign2-proxy``) of a listening
+    transport. The backend must know the public keys of the proxy nodes that may connect,
+    hence only ``static`` with (non-empty) ``principals`` is supported.
+    """
+    check_transport_auth_cryptosign(config)
+
+    if config["type"] != "static":
+        raise InvalidConfigException(
+            "invalid type '{}' in cryptosign2-proxy configuration - must be 'static'".format(config["type"])
+        )
+
+    if not config.get("principals", None):
+        raise InvalidConfigException(
+            "missing or empty attribute 'principals' in cryptosign2-proxy configuration - the "
+            "public keys of all proxy nodes allowed to connect must be listed"
+        )
+
+
 def check_transport_auth_scram(config):
     """
     Check a WAMP-SCRAM configuration item.
@@ -809,7 +829,7 @@ def check_transport_auth(personality, auth, ignore=[], checks=None):
         "scram": check_transport_auth_scram,
         # FIXME: these are actually not the same as corresponding non-proxied configuration items
         "cryptosign-proxy": check_transport_auth_cryptosign,
-        "cryptosign2-proxy": check_transport_auth_cryptosign,
+        "cryptosign2-proxy": check_transport_auth_cryptosign2_proxy,
         "anonymous-proxy": check_transport_auth_anonymous,
     }
     for k in auth:
@@ -830,8 +850,9 @@ def find_legacy_cryptosign(config):
     """
     Scan a node configuration for **legacy WAMP-Cryptosign** authentication
     (``cryptosign`` / ``cryptosign-proxy``) configured on any listening
-    transport, and for router-to-router links configured with
-    ``authmethod: "cryptosign"``.
+    transport, for router-to-router links configured with
+    ``authmethod: "cryptosign"``, and for proxy connections to backend routers
+    which would authenticate with ``cryptosign-proxy``.
 
     Legacy WAMP-Cryptosign re-exposes the pre-authentication node-key signing
     oracle (``wamp-proto#585`` / advisory GHSA-c6c2-36h5-gwm3). Because the node
@@ -879,6 +900,14 @@ def find_legacy_cryptosign(config):
             for li, rlink in enumerate(realm.get("rlinks", [])):
                 if isinstance(rlink, Mapping) and rlink.get("authmethod") == "cryptosign":
                     findings.append('{}.realm "{}".rlinks[{}].authmethod=cryptosign'.format(wpath, rname, li))
+
+        # proxy connecting side: the node key signs the legacy challenge of the backend. When both
+        # methods are configured, the proxy uses cryptosign2-proxy only.
+        connections = worker.get("connections", {})
+        for cname, connection in connections.items() if isinstance(connections, Mapping) else []:
+            auth = connection.get("auth", None) if isinstance(connection, Mapping) else None
+            if auth and "cryptosign-proxy" in auth and "cryptosign2-proxy" not in auth:
+                findings.append('{}.connections "{}".auth.cryptosign-proxy'.format(wpath, cname))
 
     return findings
 

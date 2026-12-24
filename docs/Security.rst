@@ -127,8 +127,9 @@ exact configuration.
 
    **Startup guard.** ``crossbar start`` scans the node configuration for legacy
    ``cryptosign`` on any listening transport (including the nested transports of
-   a ``universal`` transport) and for ``rlink`` legs configured with
-   ``authmethod: "cryptosign"``. If any is found, it prints a prominent
+   a ``universal`` transport), for ``rlink`` legs configured with
+   ``authmethod: "cryptosign"``, and for proxy connections which would use
+   ``cryptosign-proxy``. If any is found, it prints a prominent
    ``INSECURE / LEGACY`` warning naming each location and **refuses to start**
    unless the explicit ``--insecure-legacy`` option is given - which is intended
    for migration, development and testing only, never a secure end state.
@@ -160,6 +161,15 @@ oracle. A legacy opt-in remains for migrating against an older peer (for the
 uplink, ``controller.fabric.authmethod``; for ``rlink``, the link's ``authmethod``;
 for the proxy→backend leg, whichever proxy authmethod the backend offers), but a
 WAMP-Cryptosign2 connection never downgrades to signing a legacy challenge.
+
+On the proxy→backend connection, a proxy forwards the identity of a client it has
+already authenticated. The backend router trusts the proxy for this, so it first
+authenticates the proxy node itself: the proxy's public key must be listed in the
+backend's configuration, and the proxy must prove possession of the private key in the
+WAMP-Cryptosign2 handshake. Only then is the forwarded identity applied. A listed proxy
+can act for **any** client on any realm and role of that router worker, so list the keys
+of your proxy nodes only. See *Proxy to backend router connections* in
+:doc:`Cryptosign Authentication <Cryptosign-Authentication>`.
 
 
 Adversarial validation (AI Gladiators)
