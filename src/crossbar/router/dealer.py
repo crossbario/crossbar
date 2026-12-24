@@ -23,6 +23,7 @@ from autobahn.wamp.message import (
 from txaio import make_logger
 
 from crossbar._util import hlflag, hlid, hltype
+from crossbar.common.authrole import AUTHROLE_RLINK
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
 
@@ -186,7 +187,7 @@ class Dealer(object):
         """
         # if the caller on an in-flight invocation goes away
         # INTERRUPT the callee if supported
-        is_rlink_session = session._authrole == "rlink"
+        is_rlink_session = session._authrole == AUTHROLE_RLINK
         if session in self._caller_to_invocations:
             # this needs to update all four places where we track invocations similar to _remove_invoke_request
             outstanding = self._caller_to_invocations.get(session, [])
@@ -342,7 +343,7 @@ class Dealer(object):
         # check topic URI: for SUBSCRIBE, must be valid URI (either strict or loose), and all
         # URI components must be non-empty other than for wildcard subscriptions
         #
-        is_rlink_session = session._authrole == "rlink"
+        is_rlink_session = session._authrole == AUTHROLE_RLINK
 
         if self._router.is_traced:
             if not register.correlation_id:
@@ -703,7 +704,7 @@ class Dealer(object):
         #
         was_registered, was_last_callee = self._registration_map.drop_observer(session, registration)
         was_deleted = False
-        is_rlink_session = session._authrole == "rlink"
+        is_rlink_session = session._authrole == AUTHROLE_RLINK
 
         if was_registered and was_last_callee:
             self._registration_map.delete_observation(registration)

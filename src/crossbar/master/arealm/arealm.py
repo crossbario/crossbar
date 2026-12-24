@@ -30,6 +30,7 @@ from cfxdb.mrealm import (
 )
 
 from crossbar._util import hl, hlid, hltype, hlval
+from crossbar.common.authrole import AUTHROLE_RLINK
 
 txaio.use_twisted()
 from txaio import time_ns, sleep, make_logger  # noqa
@@ -696,7 +697,7 @@ class ApplicationRealmMonitor(object):
                             for node in placement_nodes.values():
                                 principal = {
                                     "realm": arealm.name,
-                                    "role": "rlink",
+                                    "role": AUTHROLE_RLINK,
                                     "authorized_keys": all_pubkeys,
                                 }
                                 principals[node.authid] = principal
@@ -802,7 +803,7 @@ class ApplicationRealmMonitor(object):
                             # built-in (reserved) roles
                             "roles": [
                                 {
-                                    "name": "rlink",
+                                    "name": AUTHROLE_RLINK,
                                     "permissions": [
                                         {
                                             "uri": "",
@@ -886,8 +887,8 @@ class ApplicationRealmMonitor(object):
                                 role = self._manager.schema.roles[txn, role_oid]
 
                                 # make sure role name is not reserved
-                                assert role.name not in ["rlink"], (
-                                    'use of reserved role name "rlink" in role {}'.format(role_oid)
+                                assert role.name != AUTHROLE_RLINK, (
+                                    'use of reserved role name "{}" in role {}'.format(AUTHROLE_RLINK, role_oid)
                                 )
 
                                 runtime_role_id = "rle_{}".format(str(role.oid)[:8])

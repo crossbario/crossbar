@@ -504,6 +504,9 @@ class RLinkLocalSession(BridgeSession):
 
     IS_REMOTE_LEG = False
 
+    # the router this session is embedded in accepts "forward_for" from it (#2369)
+    IS_LOCAL_RLINK_LEG = True
+
     # direction in which events are flowing (published) via this session
     DIR = hl("from remote to local", color="yellow", bold=True)
 

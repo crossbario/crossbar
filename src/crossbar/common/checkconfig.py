@@ -32,6 +32,8 @@ from autobahn.websocket.util import parse_url
 from yaml import Dumper, Loader, SafeDumper, SafeLoader
 from yaml.constructor import ConstructorError
 
+from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK
+
 __all__ = ("check_dict_args", "check_config", "check_config_file", "convert_config_file", "check_guest")
 
 LATEST_CONFIG_VERSION = 2
@@ -910,6 +912,59 @@ def find_legacy_cryptosign(config):
                 findings.append('{}.connections "{}".auth.cryptosign-proxy'.format(wpath, cname))
 
     return findings
+
+
+def check_rlink_role(config):
+    """
+    Check that the authrole reserved for router-to-router links is only used where a node must
+    configure it (#2369):
+
+    * as a role on a realm: what links may do on this node, and
+    * for ``static`` principals of ``cryptosign2`` (or legacy ``cryptosign``) on a listening
+      transport of a router worker: which nodes may link to this node.
+
+    :param config: a (already validated) node configuration dict.
+    """
+
+    def _is_allowed(worker_type, path):
+        if worker_type != "router":
+            return False
+        if path[0] == "realms":
+            return len(path) == 5 and path[2] == "roles" and path[4] == "name"
+        return (
+            path[0] == "transports"
+            and path[-1] == "role"
+            and path[-3] == "principals"
+            and path[-4] in AUTHMETHODS_RLINK
+            and path[-5] == "auth"
+        )
+
+    def _scan(node, path):
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                is_role = k in ("role", "authrole", "default-role", "authenticator-role") or (
+                    k == "name" and len(path) > 1 and path[-2] == "roles"
+                )
+                if is_role and v == AUTHROLE_RLINK:
+                    yield path + [k]
+                # proxy routes map role names to connections
+                elif k == AUTHROLE_RLINK and path and path[0] == "routes":
+                    yield path + [k]
+                else:
+                    yield from _scan(v, path + [k])
+        elif isinstance(node, (list, tuple)):
+            for i, item in enumerate(node):
+                yield from _scan(item, path + [i])
+
+    for i, worker in enumerate(config.get("workers", [])):
+        for path in _scan(worker, []):
+            if not _is_allowed(worker.get("type", None), path):
+                location = "".join("[{}]".format(p) if isinstance(p, int) else ".{}".format(p) for p in path)
+                raise InvalidConfigException(
+                    'the role "{role}" is reserved for router-to-router links, and cannot be used in workers[{i}]{location} '
+                    "- it can only be configured as a role of a realm, and for static principals of cryptosign2 on a "
+                    "transport of a router worker".format(role=AUTHROLE_RLINK, i=i, location=location)
+                )
 
 
 def check_cookie_store_memory(store):
@@ -4295,6 +4350,8 @@ def check_config(personality, config):
     for i, worker in enumerate(workers):
         log.debug("Checking worker item {item} ..", item=i)
         personality.check_worker(personality, worker)
+
+    check_rlink_role(config)
 
 
 def check_config_file(personality, configfile):

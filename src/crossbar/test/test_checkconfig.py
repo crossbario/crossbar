@@ -593,6 +593,67 @@ class CheckRawsocketTests(TestCase):
         checkconfig.check_websocket_options({"max_message_size": 32 * 1024 * 1024})
 
 
+class CheckRLinkRoleTests(TestCase):
+    """
+    The authrole of router-to-router links can only be configured as a realm role, and for
+    static WAMP-Cryptosign principals on router workers (#2369).
+    """
+
+    def _config(self, role="frontend", auth=None, worker_type="router", **worker):
+        transport = {
+            "type": "rawsocket",
+            "endpoint": {"type": "tcp", "port": 8090},
+            "auth": auth or {"anonymous": {"type": "static", "role": role}},
+        }
+        realm = {"name": "realm1", "roles": [{"name": "rlink", "permissions": []}]}
+        worker = dict({"type": worker_type, "transports": [transport]}, **worker)
+        if worker_type == "router":
+            worker["realms"] = [realm]
+        return {"version": 2, "workers": [worker]}
+
+    def _principals(self, authmethod, role="rlink"):
+        principal = {"realm": "realm1", "role": role, "authorized_keys": ["00" * 32]}
+        return {authmethod: {"type": "static", "principals": {"node2": principal}}}
+
+    def _assert_refused(self, config, path):
+        with self.assertRaises(checkconfig.InvalidConfigException) as e:
+            checkconfig.check_rlink_role(config)
+        self.assertIn(path, str(e.exception))
+
+    def test_allowed(self):
+        for config in [
+            {},
+            self._config(),
+            self._config(auth=self._principals("cryptosign2")),
+            self._config(auth=self._principals("cryptosign")),
+        ]:
+            checkconfig.check_rlink_role(config)
+
+    def test_refused_by_check_config(self):
+        checkconfig.check_config(_DEFAULT_PERSONALITY_CLASS, self._config())
+        with self.assertRaisesRegex(checkconfig.InvalidConfigException, "rlink"):
+            checkconfig.check_config(_DEFAULT_PERSONALITY_CLASS, self._config(role="rlink"))
+
+    def test_other_auth_refused(self):
+        self._assert_refused(self._config(role="rlink"), "workers[0].transports[0].auth.anonymous.role")
+        for authmethod in ["ticket", "cryptosign2-proxy", "cryptosign-proxy"]:
+            self._assert_refused(self._config(auth=self._principals(authmethod)), "principals.node2.role")
+        trustroots = {"cryptosign": {"type": "static", "trustroots": {"realm1": {"role": "rlink"}}}}
+        self._assert_refused(self._config(auth=trustroots), "trustroots.realm1.role")
+        for key in ["default-role", "authenticator-role"]:
+            self._assert_refused(self._config(auth={"cryptosign2": {"type": "dynamic", key: "rlink"}}), key)
+
+    def test_component_refused(self):
+        component = {"type": "class", "classname": "a.B", "realm": "realm1", "role": "rlink"}
+        self._assert_refused(self._config(components=[component]), "components[0].role")
+
+    def test_proxy_worker_refused(self):
+        config = self._config(auth=self._principals("cryptosign2"), worker_type="proxy")
+        self._assert_refused(config, "principals.node2.role")
+        config = self._config(worker_type="proxy", routes={"realm1": {"rlink": "backend1"}})
+        self._assert_refused(config, "routes.realm1.rlink")
+
+
 class FindLegacyCryptosignTests(TestCase):
     """
     Tests for L{crossbar.common.checkconfig.find_legacy_cryptosign} - the
