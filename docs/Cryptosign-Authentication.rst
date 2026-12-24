@@ -283,6 +283,13 @@ The handshake authenticates the proxy, but it does not encrypt the connection. B
 hosts, use TLS and set ``"channel_binding": "required"`` in **both** places above, which
 binds the authentication to the TLS connection.
 
+Legacy ``cryptosign-proxy`` remains available for migration only, and requires
+``--insecure-legacy`` on both nodes. The backend authenticates the proxy node before it
+applies the forwarded identity here as well. The name of the principal must be the node
+ID of the proxy, and the realm and role of the principal must exist on the router worker.
+A proxy from a release before 26.12.1 cannot answer the challenge: upgrade the proxy nodes
+first, then the backend nodes, and then switch both to ``cryptosign2-proxy``.
+
 Router-to-router links (rlink)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

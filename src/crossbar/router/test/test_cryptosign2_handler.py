@@ -456,5 +456,87 @@ class TestPendingAuthCryptosign2Proxy(unittest.TestCase):
             self.assertIsInstance(self._hello(self._pending(), self._proxy_authextra(**{attr: None})), Deny)
 
 
+@unittest.skipUnless(HAS_CRYPTOSIGN, "cryptosign (NaCl) not available")
+class TestPendingAuthCryptosignProxy(unittest.TestCase):
+    """
+    The legacy variant of the proxy->backend connection (``cryptosign-proxy``) also applies
+    the forwarded identity only after the proxy node has answered the challenge (#2465).
+    """
+
+    def setUp(self):
+        self.proxy_sk = signing.SigningKey.generate()
+        self.proxy_pk_hex = binascii.b2a_hex(self.proxy_sk.verify_key.encode()).decode()
+        self.realm_container = mock.Mock()
+        self.realm_container.has_realm.side_effect = lambda realm: realm == "realm1"
+        self.realm_container.has_role.side_effect = lambda realm, role: role in ["frontend", "proxy"]
+        principal = {"realm": "realm1", "role": "proxy", "authorized_keys": [self.proxy_pk_hex]}
+        self.config = {"type": "static", "principals": {"proxy1": principal}}
+
+    def _pending(self):
+        return cryptosign.PendingAuthCryptosignProxy(1, TransportDetails(), self.realm_container, self.config)
+
+    def _hello(self, pending, authid="proxy1", **overrides):
+        extra = {
+            "pubkey": self.proxy_pk_hex,
+            "proxy_realm": "realm1",
+            "proxy_authid": "client1",
+            "proxy_authrole": "frontend",
+            "proxy_authextra": {"foo": 23},
+        }
+        extra.update(overrides)
+        authextra = {k: v for k, v in extra.items() if v is not None}
+        res = pending.hello(
+            "realm1", HelloDetails(authmethods=["cryptosign-proxy"], authid=authid, authextra=authextra)
+        )
+        return _sync(res) if isinstance(res, defer.Deferred) else res
+
+    def _sign(self, challenge, sk=None):
+        # use the actual client side authenticator of the proxy worker
+        from autobahn.wamp.auth import create_authenticator
+
+        privkey = binascii.b2a_hex((sk or self.proxy_sk).encode()).decode()
+        session = mock.Mock()
+        session._transport.transport_details = TransportDetails(channel_id={})
+        return _sync(create_authenticator("cryptosign-proxy", privkey=privkey).on_challenge(session, challenge))
+
+    def test_forwarded_identity_after_valid_proof(self):
+        pending = self._pending()
+        challenge = self._hello(pending)
+        self.assertIsInstance(challenge, Challenge)
+        self.assertEqual(challenge.method, "cryptosign-proxy")
+        self.assertNotEqual(pending._authid, "client1")
+        self.assertNotEqual(pending._authrole, "frontend")
+
+        res = pending.authenticate(self._sign(challenge))
+        self.assertIsInstance(res, Accept)
+        self.assertEqual((res.realm, res.authid, res.authrole), ("realm1", "client1", "frontend"))
+        self.assertEqual(res.authmethod, "cryptosign-proxy")
+        self.assertEqual(res.authextra, {"foo": 23})
+
+    def test_unproven_pubkey_denied(self):
+        pending = self._pending()
+        challenge = self._hello(pending)
+        self.assertIsInstance(challenge, Challenge)
+        self.assertIsInstance(pending.authenticate(self._sign(challenge, signing.SigningKey.generate())), Deny)
+        self.assertIsInstance(pending.authenticate("ab" * 96), Deny)
+
+    def test_unlisted_or_missing_pubkey_denied(self):
+        other = binascii.b2a_hex(signing.SigningKey.generate().verify_key.encode()).decode()
+        for pubkey in [other, None]:
+            for authid in ["proxy1", "unknown", None]:
+                self.assertIsInstance(self._hello(self._pending(), authid=authid, pubkey=pubkey), Deny)
+
+    def test_forwarded_role_or_realm_must_exist(self):
+        for override in [{"proxy_authrole": "nope"}, {"proxy_realm": "nope"}]:
+            pending = self._pending()
+            challenge = self._hello(pending, **override)
+            self.assertIsInstance(challenge, Challenge)
+            self.assertIsInstance(pending.authenticate(self._sign(challenge)), Deny)
+
+    def test_denies_missing_proxy_fields(self):
+        for attr in ["proxy_realm", "proxy_authid", "proxy_authrole"]:
+            self.assertIsInstance(self._hello(self._pending(), **{attr: None}), Deny)
+
+
 if __name__ == "__main__":
     unittest.main()

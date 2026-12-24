@@ -537,17 +537,65 @@ class PendingAuthCryptosign(PendingAuth):
 
             # signature was valid _and_ the message that was signed is equal to
             # what we expected => accept the client
-            return self._accept()
+            return self._on_verified()
 
         # should not arrive here, but who knows
         except Exception as e:
             self.log.failure()
             return Deny(message="INTERNAL ERROR ({})".format(e))
 
+    def _on_verified(self) -> Union[Accept, Deny]:
+        """
+        Called once the peer has proven possession of its private key.
+        """
+        return self._accept()
 
-class PendingAuthCryptosignProxy(PendingAuthCryptosign):
+
+class _ForwardedIdentity:
     """
-    Pending Cryptosign authentication with additions for proxy
+    Mixin for the ``*-proxy`` variants of the cryptosign authmethods (backend side).
+
+    The peer is a *proxy node*, which has already authenticated the actual client and
+    forwards the client's identity in the ``proxy_*`` fields of ``HELLO.authextra``. This
+    identity can only be trusted if the peer is an authorized proxy, so it is only
+    remembered in ``hello()``, and applied to the session once the proxy node itself has
+    proven possession of its private key (crossbar #2465).
+    """
+
+    # the client identity forwarded by the proxy: unverified until _on_verified()
+    _forwarded_principal: Optional[Dict[str, Any]] = None
+
+    def _remember_forwarded_identity(self, details: HelloDetails) -> Optional[Deny]:
+        if not details.authextra:
+            return Deny(message="missing required details.authextra")
+        for attr in ["proxy_authid", "proxy_authrole", "proxy_realm"]:
+            if attr not in details.authextra:
+                return Deny(message="missing required attribute {} in details.authextra".format(attr))
+        self._forwarded_principal = {
+            "realm": details.authextra["proxy_realm"],
+            "authid": details.authextra["proxy_authid"],
+            "role": details.authextra["proxy_authrole"],
+            # the authextra intended for the principal is forwarded from the proxy
+            "extra": details.authextra.get("proxy_authextra", None),
+        }
+        return None
+
+    def _on_verified(self) -> Union[Accept, Deny]:
+        # the peer is an authorized proxy node: now apply the client identity it forwards
+        # (and drop the principal the proxy node itself was authenticated as)
+        error = self._assign_principal(self._forwarded_principal)  # type: ignore[attr-defined]
+        if error:
+            return error
+        return self._accept()  # type: ignore[attr-defined]
+
+
+class PendingAuthCryptosignProxy(_ForwardedIdentity, PendingAuthCryptosign):
+    """
+    Pending (legacy) Cryptosign authentication with additions for proxy
+    (authmethod ``cryptosign-proxy``).
+
+    The proxy node is authenticated with the regular cryptosign challenge-response before
+    the forwarded client identity is applied, see :class:`_ForwardedIdentity`.
     """
 
     log = txaio.make_logger()
@@ -560,51 +608,14 @@ class PendingAuthCryptosignProxy(PendingAuthCryptosign):
             realm=realm,
             details=details,
         )
-        if not details.authextra:
-            return Deny(message="missing required details.authextra")
-        for attr in ["proxy_authid", "proxy_authrole", "proxy_realm"]:
-            if attr not in details.authextra:
-                return Deny(message="missing required attribute {} in details.authextra".format(attr))
+        deny = self._remember_forwarded_identity(details)
+        if deny:
+            return deny
+        if not details.authextra.get("pubkey", None):
+            return Deny(message="cryptosign-proxy requires 'pubkey' in HELLO.authextra")
 
-        if details.authrole is None:
-            details.authrole = details.authextra.get("proxy_authrole", None)
-        if details.authid is None:
-            details.authid = details.authextra.get("proxy_authid", None)
-
-        # with authenticators of type "*-proxy", the principal returned in authenticating the
-        # incoming backend connection is ignored ..
-        f = txaio.as_future(super(PendingAuthCryptosignProxy, self).hello, realm, details)
-
-        def assign(res):
-            if isinstance(res, Deny):
-                return res
-
-            # the incoming backend connection from the proxy frontend is authenticated as the principal
-            # the frontend proxy has _already_ authenticated the actual client (before even connecting and
-            # authenticating to the backend here)
-            principal = {
-                "realm": details.authextra["proxy_realm"],
-                "authid": details.authextra["proxy_authid"],
-                "role": details.authextra["proxy_authrole"],
-                # the authextra intended for the principal is forwarded from the proxy
-                "extra": details.authextra.get("proxy_authextra", None),
-            }
-            self._assign_principal(principal)
-
-            self.log.debug(
-                "{klass}.hello(realm={realm}, details={details}) -> principal={principal}",
-                klass=self.__class__.__name__,
-                realm=realm,
-                details=details,
-                principal=principal,
-            )
-            return self._accept()
-
-        def error(_err):
-            return Deny("Internal error: {}".format(_err))
-
-        txaio.add_callbacks(f, assign, error)
-        return f
+        # returns the CHALLENGE for the proxy node (or denies it)
+        return super().hello(realm, details)
 
 
 IPendingAuth.register(PendingAuthCryptosign)
@@ -931,41 +942,27 @@ class PendingAuthCryptosign2(PendingAuthCryptosign):
             self.log.failure()
             return Deny(message="INTERNAL ERROR ({})".format(e))
 
-    def _on_verified(self) -> Union[Accept, Deny]:
-        """
-        Called once the peer has proven possession of its private key.
-        """
-        return self._accept()
-
 
 IPendingAuth.register(PendingAuthCryptosign2)
 
 
-class PendingAuthCryptosign2Proxy(PendingAuthCryptosign2):
+class PendingAuthCryptosign2Proxy(_ForwardedIdentity, PendingAuthCryptosign2):
     """
     Pending WAMP-Cryptosign2 authentication with additions for proxy
     (authmethod ``cryptosign2-proxy``).
 
-    The peer is a *proxy node*, which has already authenticated the actual client and
-    forwards the client's identity in the ``proxy_*`` fields of ``HELLO.authextra``. This
-    identity can only be trusted if the peer is an authorized proxy, so the proxy node
-    itself is authenticated first: its public key must be listed in ``principals``, and it
-    must prove possession of the private key in the regular cryptosign2 handshake. Only then
-    is the forwarded identity applied to the session (crossbar #2465).
+    The public key of the connecting proxy node must be listed in ``principals``, and the
+    proxy must prove possession of the private key in the regular cryptosign2 handshake,
+    before the forwarded client identity is applied, see :class:`_ForwardedIdentity`.
     """
 
     log = txaio.make_logger()
     AUTHMETHOD = "cryptosign2-proxy"
 
-    # the client identity forwarded by the proxy: unverified until _on_verified()
-    _forwarded_principal: Optional[Dict[str, Any]] = None
-
     def hello(self, realm: str, details: HelloDetails) -> Union[Accept, Deny, Challenge]:
-        if not details.authextra:
-            return Deny(message="missing required details.authextra")
-        for attr in ["proxy_authid", "proxy_authrole", "proxy_realm"]:
-            if attr not in details.authextra:
-                return Deny(message="missing required attribute {} in details.authextra".format(attr))
+        deny = self._remember_forwarded_identity(details)
+        if deny:
+            return deny
 
         requested_channel_binding, deny = self._validate_channel_binding(details)
         if deny:
@@ -988,21 +985,7 @@ class PendingAuthCryptosign2Proxy(PendingAuthCryptosign2):
             return Deny(message="extra.pubkey provided does not match any authorized_keys of the principals")
         self._authprovider = "static"
 
-        self._forwarded_principal = {
-            "realm": details.authextra["proxy_realm"],
-            "authid": details.authextra["proxy_authid"],
-            "role": details.authextra["proxy_authrole"],
-            "extra": details.authextra.get("proxy_authextra", None),
-        }
-
         return self._make_cryptosign2_challenge(pubkey, nonce_client, requested_channel_binding)
-
-    def _on_verified(self) -> Union[Accept, Deny]:
-        # the peer is an authorized proxy node: now apply the client identity it forwards
-        error = self._assign_principal(self._forwarded_principal)
-        if error:
-            return error
-        return self._accept()
 
 
 IPendingAuth.register(PendingAuthCryptosign2Proxy)

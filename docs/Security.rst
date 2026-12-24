@@ -127,8 +127,9 @@ exact configuration.
 
    **Startup guard.** ``crossbar start`` scans the node configuration for legacy
    ``cryptosign`` on any listening transport (including the nested transports of
-   a ``universal`` transport) and for ``rlink`` legs configured with
-   ``authmethod: "cryptosign"``. If any is found, it prints a prominent
+   a ``universal`` transport), for ``rlink`` legs configured with
+   ``authmethod: "cryptosign"``, and for proxy connections which would use
+   ``cryptosign-proxy``. If any is found, it prints a prominent
    ``INSECURE / LEGACY`` warning naming each location and **refuses to start**
    unless the explicit ``--insecure-legacy`` option is given - which is intended
    for migration, development and testing only, never a secure end state.

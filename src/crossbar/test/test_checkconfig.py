@@ -687,3 +687,24 @@ class FindLegacyCryptosignTests(TestCase):
         # only the legacy rlink is flagged, not the cryptosign2 one
         self.assertEqual(len(found), 1)
         self.assertIn("rlinks[0].authmethod=cryptosign", found[0])
+
+    def test_legacy_proxy_connection(self):
+        config = {
+            "workers": [
+                {
+                    "type": "proxy",
+                    "id": "p1",
+                    "connections": {
+                        "legacy": {"auth": {"cryptosign-proxy": {}}},
+                        # the proxy prefers cryptosign2-proxy, and never signs a legacy challenge then
+                        "both": {"auth": {"cryptosign-proxy": {}, "cryptosign2-proxy": {}}},
+                        "new": {"auth": {"cryptosign2-proxy": {}}},
+                        "uds": {"auth": {"anonymous-proxy": {}}},
+                        "none": {},
+                    },
+                }
+            ]
+        }
+        found = checkconfig.find_legacy_cryptosign(config)
+        self.assertEqual(len(found), 1)
+        self.assertIn('connections "legacy".auth.cryptosign-proxy', found[0])

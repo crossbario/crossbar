@@ -5,7 +5,7 @@
 ###############################################################################
 
 # client -> proxy worker -> router worker, with the proxy->backend connection running over
-# TCP (and TLS) and authenticated using "cryptosign2-proxy" (#2465).
+# TCP (and TLS) and authenticated using "cryptosign2-proxy", or legacy "cryptosign-proxy" (#2465).
 
 from functools import partial
 from os.path import join
@@ -27,12 +27,14 @@ BACKEND_LISTED = 7201
 BACKEND_UNLISTED = 7202
 BACKEND_TLS = 7203
 BACKEND_APP = 7204
+BACKEND_LEGACY = 7205
 
 # proxy worker listening transports, named by the backend they connect to
 PROXY_LISTED = 7211
 PROXY_UNLISTED = 7212
 PROXY_TLS = 7213
 PROXY_TLS_UNBOUND = 7214
+PROXY_LEGACY = 7215
 
 
 def _tag(keyfile, name):
@@ -56,21 +58,23 @@ def _role(name):
     }
 
 
-def _backend_transport(id, port, pubkey, tls=None, **auth):
+def _backend_transport(id, port, pubkey, tls=None, method="cryptosign2-proxy", principal=None, **auth):
     endpoint = {"type": "tcp", "port": port}
     if tls:
         endpoint["tls"] = tls
     return {
         "id": id, "type": "rawsocket", "endpoint": endpoint, "serializers": ["cbor"],
         "auth": {
-            "cryptosign2-proxy": dict(
-                type="static", principals={"proxy1": {"authorized_keys": [pubkey]}}, **auth
+            method: dict(
+                type="static",
+                principals={"node1": dict(principal or {}, authorized_keys=[pubkey])},
+                **auth
             )
         },
     }
 
 
-def _proxy_worker(id, port, backend_port, tls=None, **auth):
+def _proxy_worker(id, port, backend_port, tls=None, method="cryptosign2-proxy", **auth):
     endpoint = {"type": "tcp", "host": "localhost", "port": backend_port}
     if tls:
         endpoint["tls"] = tls
@@ -82,7 +86,7 @@ def _proxy_worker(id, port, backend_port, tls=None, **auth):
                 "transport": {
                     "type": "rawsocket", "endpoint": endpoint, "url": "rs://localhost", "serializer": "cbor",
                 },
-                "auth": {"cryptosign2-proxy": dict(type="static", **auth)},
+                "auth": {method: dict(type="static", **auth)},
             }
         },
         "transports": [{
@@ -125,6 +129,8 @@ def proxy_node(request, reactor, virtualenv):
                     _backend_transport("unlisted", BACKEND_UNLISTED, OTHER_PUBKEY),
                     _backend_transport("tls", BACKEND_TLS, NODE_PUBKEY, tls={"key": key, "certificate": cert},
                                        channel_binding="required"),
+                    _backend_transport("legacy", BACKEND_LEGACY, NODE_PUBKEY, method="cryptosign-proxy",
+                                       principal={"realm": REALM, "role": "app"}),
                     {
                         "id": "app", "type": "rawsocket", "endpoint": {"type": "tcp", "port": BACKEND_APP},
                         "serializers": ["cbor"],
@@ -136,6 +142,7 @@ def proxy_node(request, reactor, virtualenv):
             _proxy_worker("unlisted", PROXY_UNLISTED, BACKEND_UNLISTED),
             _proxy_worker("tls", PROXY_TLS, BACKEND_TLS, tls=client_tls, channel_binding="required"),
             _proxy_worker("tls_unbound", PROXY_TLS_UNBOUND, BACKEND_TLS, tls=client_tls),
+            _proxy_worker("legacy", PROXY_LEGACY, BACKEND_LEGACY, method="cryptosign-proxy"),
         ],
     }
 
@@ -197,7 +204,9 @@ def _assert_not_joined(reactor, port, **kw):
     returnValue(res[1])
 
 
-@pytest.mark.parametrize("port", [PROXY_LISTED, PROXY_TLS], ids=["tcp", "tls-channel-binding"])
+@pytest.mark.parametrize(
+    "port", [PROXY_LISTED, PROXY_TLS, PROXY_LEGACY], ids=["tcp", "tls-channel-binding", "legacy"]
+)
 @inlineCallbacks
 def test_listed_proxy(reactor, proxy_node, port):
     session, details = yield _join(reactor, port)
@@ -222,8 +231,9 @@ def test_missing_channel_binding_denied(reactor, proxy_node):
     yield _assert_not_joined(reactor, PROXY_TLS_UNBOUND)
 
 
+@pytest.mark.parametrize("port", [PROXY_LISTED, PROXY_LEGACY], ids=["cryptosign2", "legacy"])
 @inlineCallbacks
-def test_proxy_service_session(reactor, proxy_node):
+def test_proxy_service_session(reactor, proxy_node, port):
     # a dynamic authenticator on the proxy is called via a service session to the backend
     auth_session, _ = yield _join(reactor, BACKEND_APP, rawsocket=True)
     calls = []
@@ -236,7 +246,7 @@ def test_proxy_service_session(reactor, proxy_node):
     yield auth_session.register(authenticate, "test.authenticate")
     try:
         session, details = yield _join(
-            reactor, PROXY_LISTED, authentication={"ticket": {"authid": "alice", "ticket": "secret"}}
+            reactor, port, authentication={"ticket": {"authid": "alice", "ticket": "secret"}}
         )
         assert calls == ["alice"]
         assert (details.authid, details.authrole) == ("alice", "app")
@@ -271,4 +281,32 @@ def test_forged_identity_denied(reactor, proxy_node, claimed_pubkey, reason):
     # do answer a challenge, but without having the private key for the claimed public key
     authenticator.on_challenge = lambda session, challenge: "ab" * 64
     details = yield _assert_not_joined(reactor, BACKEND_LISTED, rawsocket=True, authenticator=authenticator)
+    assert reason in details.message, details
+
+
+@pytest.mark.parametrize(
+    "claimed_pubkey, reason",
+    [
+        (None, "requires 'pubkey'"),
+        (OTHER_PUBKEY, "does not match any one of authorized_keys"),
+        (NODE_PUBKEY, "invalid signature"),
+    ],
+    ids=["no-key", "unlisted", "unproven"],
+)
+@inlineCallbacks
+def test_forged_identity_denied_legacy(reactor, proxy_node, claimed_pubkey, reason):
+    authenticator = create_authenticator(
+        "cryptosign-proxy",
+        privkey=OTHER_PRIVKEY,
+        authid="node1",
+        authextra={
+            "proxy_realm": REALM, "proxy_authid": "forged", "proxy_authrole": "authenticator", "proxy_authextra": None,
+        },
+    )
+    if claimed_pubkey:
+        authenticator.authextra["pubkey"] = claimed_pubkey
+    else:
+        del authenticator.authextra["pubkey"]
+    authenticator.on_challenge = lambda session, challenge: "ab" * 96
+    details = yield _assert_not_joined(reactor, BACKEND_LEGACY, rawsocket=True, authenticator=authenticator)
     assert reason in details.message, details

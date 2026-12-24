@@ -850,8 +850,9 @@ def find_legacy_cryptosign(config):
     """
     Scan a node configuration for **legacy WAMP-Cryptosign** authentication
     (``cryptosign`` / ``cryptosign-proxy``) configured on any listening
-    transport, and for router-to-router links configured with
-    ``authmethod: "cryptosign"``.
+    transport, for router-to-router links configured with
+    ``authmethod: "cryptosign"``, and for proxy connections to backend routers
+    which would authenticate with ``cryptosign-proxy``.
 
     Legacy WAMP-Cryptosign re-exposes the pre-authentication node-key signing
     oracle (``wamp-proto#585`` / advisory GHSA-c6c2-36h5-gwm3). Because the node
@@ -899,6 +900,14 @@ def find_legacy_cryptosign(config):
             for li, rlink in enumerate(realm.get("rlinks", [])):
                 if isinstance(rlink, Mapping) and rlink.get("authmethod") == "cryptosign":
                     findings.append('{}.realm "{}".rlinks[{}].authmethod=cryptosign'.format(wpath, rname, li))
+
+        # proxy connecting side: the node key signs the legacy challenge of the backend. When both
+        # methods are configured, the proxy uses cryptosign2-proxy only.
+        connections = worker.get("connections", {})
+        for cname, connection in connections.items() if isinstance(connections, Mapping) else []:
+            auth = connection.get("auth", None) if isinstance(connection, Mapping) else None
+            if auth and "cryptosign-proxy" in auth and "cryptosign2-proxy" not in auth:
+                findings.append('{}.connections "{}".auth.cryptosign-proxy'.format(wpath, cname))
 
     return findings
 

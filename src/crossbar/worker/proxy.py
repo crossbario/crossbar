@@ -960,10 +960,7 @@ class ProxyBackendSession(Session):
         self._on_connect.callback(None)
 
     def onChallenge(self, challenge):
-        self.log.debug("{func}(challenge={})", func=hltype(self.onChallenge), challenge=challenge)
-        if challenge.method == "cryptosign-proxy":
-            return super(ProxyBackendSession, self).onChallenge(types.Challenge("cryptosign", extra=challenge.extra))
-
+        self.log.debug("{func}(challenge={challenge})", func=hltype(self.onChallenge), challenge=challenge)
         return super(ProxyBackendSession, self).onChallenge(challenge)
 
     def onWelcome(self, msg):
