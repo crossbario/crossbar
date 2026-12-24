@@ -7,6 +7,7 @@
 from __future__ import print_function
 from __future__ import absolute_import
 
+import copy
 import os
 import re
 from os.path import join
@@ -231,12 +232,29 @@ def _wait_until_forwarded(session, procedure, uri):
     raise RuntimeError("{} was not forwarded over the rlink".format(uri))
 
 
-@inlineCallbacks
-def test_r2r_disclosed_identity(request, reactor, virtualenv):
+def _with_disclose(config, disclose):
     """
-    The caller and publisher disclosed on the other node is the actual client (#2132).
+    Returns the node configuration with disclosure switched on or off for all roles.
+    """
+    config = copy.deepcopy(config)
+    for worker in config["workers"]:
+        for realm in worker.get("realms", []):
+            for role in realm["roles"]:
+                for permission in role["permissions"]:
+                    permission["disclose"] = {"caller": disclose, "publisher": disclose}
+    return config
+
+
+@pytest.mark.parametrize("disclose", [True, False])
+@inlineCallbacks
+def test_r2r_disclosed_identity(request, reactor, virtualenv, monkeypatch, disclose):
+    """
+    The caller and publisher disclosed on the other node is the actual client (#2132). With
+    disclosure off, calls and events arrive as well, but without identity (#2475).
     Tested in both directions.
     """
+    for name in ["node0_config", "node1_config"]:
+        monkeypatch.setitem(globals(), name, _with_disclose(globals()[name], disclose))
     yield start_mesh(request, reactor, virtualenv)
 
     alice, alice_details = yield _join(reactor, 9080)  # node0
@@ -248,6 +266,8 @@ def test_r2r_disclosed_identity(request, reactor, virtualenv):
             ("bob", bob, alice, alice_details),
         ]:
             expected = (there_details.session, there_details.authid, there_details.authrole)
+            if not disclose:
+                expected = (None, None, None)
             assert there_details.authid != there_details.authrole
             procedure, topic = "test.whoami.{}".format(name), "test.topic.{}".format(name)
             published = Deferred()
@@ -259,7 +279,7 @@ def test_r2r_disclosed_identity(request, reactor, virtualenv):
             )
             yield here.subscribe(
                 lambda details, published=published: published.callback(
-                    (details.publisher, details.publisher_authid, details.publisher_authrole)
+                    (details.publisher, details.publisher_authid, details.publisher_authrole, details.forward_for)
                 ),
                 topic,
                 options=types.SubscribeOptions(details_arg="details"),
@@ -270,7 +290,13 @@ def test_r2r_disclosed_identity(request, reactor, virtualenv):
             yield there.publish(topic, options=types.PublishOptions(acknowledge=True))
             published.addTimeout(10, reactor)
             publisher = yield published
-            assert publisher == expected
+            assert publisher[:3] == expected
+            if disclose:
+                # the originating session first, then the session of the link on this node
+                assert len(publisher[3]) == 2
+                assert tuple(publisher[3][0][k] for k in ["session", "authid", "authrole"]) == expected
+            else:
+                assert publisher[3] is None
 
             caller = yield there.call(procedure)
             assert tuple(caller) == expected

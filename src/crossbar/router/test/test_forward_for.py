@@ -7,6 +7,7 @@
 
 from unittest import mock
 
+from autobahn.twisted.wamp import ApplicationSession
 from autobahn.wamp import message, role
 from autobahn.wamp.types import Accept, CloseDetails, Deny, HelloDetails, TransportDetails
 from twisted.trial import unittest
@@ -178,6 +179,166 @@ class TestForwardFor(unittest.TestCase):
             self.assertIsInstance(reply, message.Error)
             self.assertEqual((reply.request, reply.error), (6, "wamp.error.not_authorized"))
             self.assertIsNone(reply.forward_for)
+
+
+class _LocalLeg(_Session, RLinkLocalSession):
+    """
+    The local leg of a link handles the received message object itself, without serialization.
+    """
+
+    __init__ = _Session.__init__
+
+    def attach(self):
+        self._transport.send = lambda msg: (self.onMessage(msg), self.received.append(msg))
+        return self
+
+
+class TestDisclosure(unittest.TestCase):
+    """
+    Links always receive the originating session, and must always send it. A client only
+    receives it if ``disclose`` is on for the role of the sending session (#2475).
+    """
+
+    def setUp(self):
+        factory = RouterFactory("node1", "router1", None)
+        factory.start_realm(RouterRealm(None, "realm-001", {"name": "realm1"}))
+        self.router = factory.get("realm1")
+        self._sessions = 0
+
+    def _role(self, name, disclose):
+        allow = {"call": True, "register": True, "publish": True, "subscribe": True}
+        permissions = {
+            "uri": "",
+            "match": "prefix",
+            "allow": allow,
+            "disclose": {"caller": disclose, "publisher": disclose},
+        }
+        self.router.add_role(RouterRoleStaticAuth(self.router, name, default_permissions=permissions))
+
+    def _attach(self, authrole="frontend", authmethod="anonymous", klass=_Session):
+        self._sessions += 1
+        session = klass(self._sessions, authrole, authmethod)
+        if klass is _LocalLeg:
+            session.attach()
+        self.router._broker.attach(session)
+        self.router._dealer.attach(session)
+        return session
+
+    def _event(self, receivers, sender, forward_for=None):
+        """
+        Publish an event, and return the identity information received by each receiver.
+        """
+        for receiver in receivers:
+            self.router.process(receiver, message.Subscribe(1, "com.example.topic"))
+            del receiver.received[:]
+        self.router.process(sender, message.Publish(7, "com.example.topic", args=[], forward_for=forward_for))
+        res = []
+        for receiver in receivers:
+            (event,) = receiver.received
+            identity = (event.publisher, event.publisher_authid, event.publisher_authrole)
+            res.append((identity, event.forward_for and [ff["session"] for ff in event.forward_for]))
+        return res
+
+    def _invocation(self, receiver, sender, forward_for=None):
+        self.router.process(receiver, message.Register(1, "com.example.proc"))
+        del receiver.received[:]
+        self.router.process(sender, message.Call(7, "com.example.proc", args=[], forward_for=forward_for))
+        (invocation,) = receiver.received
+        identity = (invocation.caller, invocation.caller_authid, invocation.caller_authrole)
+        return identity, invocation.forward_for and [ff["session"] for ff in invocation.forward_for]
+
+    def test_first_hop(self):
+        """
+        Sent by a client on this router: ``forward_for`` is not set.
+        """
+        for disclose in [True, False]:
+            self._role("frontend", disclose)
+            self._role("rlink", False)
+            sender = self._attach()
+            origin = ((sender._session_id, sender._authid, "frontend"), None)
+            expected = origin if disclose else ((None, None, None), None)
+
+            link, client = self._attach("rlink", "cryptosign2"), self._attach()
+            self.assertEqual(self._event([link, client], sender), [origin, expected])
+            for receiver in [link, client]:
+                res = self._invocation(receiver, sender)
+                self.assertEqual(res, origin if receiver is link else expected)
+                self.router._dealer.detach(receiver)
+            for session in [link, client]:
+                self.router._broker.detach(session)
+
+    def test_forwarded(self):
+        """
+        Received over a link: the setting for the role of the link applies on this router.
+        """
+        for disclose in [True, False]:
+            self._role("frontend", not disclose)
+            self._role("rlink", disclose)
+            sender = self._attach("rlink", "cryptosign2")
+            origin = ((666, "admin", "admin"), [666, sender._session_id])
+            expected = origin if disclose else ((None, None, None), None)
+
+            link, client = self._attach("rlink", "cryptosign2"), self._attach()
+            self.assertEqual(self._event([link, client], sender, FORWARD_FOR), [origin, expected])
+            for receiver in [link, client]:
+                res = self._invocation(receiver, sender, FORWARD_FOR)
+                self.assertEqual(res, origin if receiver is link else expected)
+                self.router._dealer.detach(receiver)
+            for session in [link, client]:
+                self.router._broker.detach(session)
+
+    def test_local_leg_does_not_leak(self):
+        """
+        The local leg of a link and other embedded sessions receive message objects: what is
+        only meant for the link must not show up in the message for the others.
+        """
+        self._role("frontend", False)
+        local, client = self._attach("trusted", None, _LocalLeg), self._attach()
+        sender = self._attach()
+        origin = ((sender._session_id, sender._authid, "frontend"), None)
+        with mock.patch.object(ApplicationSession, "onMessage"):
+            self.assertEqual(self._event([local, client], sender), [origin, ((None, None, None), None)])
+
+    def test_interrupt(self):
+        for disclose in [True, False]:
+            self._role("frontend", False)
+            self._role("rlink", disclose)
+            link, callee = self._attach("rlink", "cryptosign2"), self._attach()
+            self._invocation(callee, link, FORWARD_FOR)
+            self.router.process(link, message.Cancel(7, forward_for=FORWARD_FOR))
+            interrupt = callee.received[-1]
+            self.assertIsInstance(interrupt, message.Interrupt)
+            self.assertEqual(interrupt.forward_for is not None, disclose)
+            self.router._dealer.detach(callee)
+
+    def test_link_must_send_forward_for(self):
+        """
+        Otherwise, the link itself would be taken for the originating session.
+        """
+        self._role("frontend", True)
+        self._role("rlink", True)
+        client = self._attach()
+        self.router.process(client, message.Subscribe(1, "com.example.topic"))
+        self.router.process(client, message.Register(2, "com.example.proc"))
+        del client.received[:]
+        for link in [self._attach("rlink", "cryptosign2"), self._attach("trusted", None, _LocalLeg)]:
+            for msg in [
+                message.Publish(7, "com.example.topic", acknowledge=True),
+                message.Publish(7, "com.example.topic", acknowledge=True, forward_for=[]),
+                message.Call(7, "com.example.proc"),
+            ]:
+                del link.received[:]
+                with mock.patch.object(ApplicationSession, "onMessage"):
+                    self.router.process(link, msg)
+                (reply,) = link.received
+                self.assertIsInstance(reply, message.Error)
+                self.assertEqual(reply.error, "wamp.error.invalid_argument")
+            self.assertEqual(client.received, [])
+
+            # the link uses the meta API for itself
+            with mock.patch.object(self.router._dealer, "processCall") as process_call:
+                self.router.process(link, message.Call(7, "wamp.registration.list"))
+            process_call.assert_called_once()
 
 
 class TestRLinkRoleAssignment(unittest.TestCase):
