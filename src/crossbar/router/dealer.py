@@ -23,7 +23,7 @@ from autobahn.wamp.message import (
 from txaio import make_logger
 
 from crossbar._util import hlflag, hlid, hltype
-from crossbar.common.authrole import AUTHROLE_RLINK
+from crossbar.common.authrole import AUTHROLE_RLINK, is_rlink_session
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
 
@@ -1097,10 +1097,13 @@ class Dealer(object):
         else:
             disclose = False
 
-        # set the disclosed caller and forward_for
+        # the originating session is always sent to router-to-router links, which need it to
+        # forward the message. A client (the final receiver) only gets it if disclosed, together
+        # with the sessions of the links on the way. This could be split into separate options
+        # for the caller and for the links in the future (#2475).
         #
         forward_for = None
-        if disclose:
+        if disclose or is_rlink_session(callee):
             if call.forward_for:
                 # forwarded call: ultimate caller is the first in forward_for
                 caller = call.forward_for[0]["session"]
@@ -1172,13 +1175,6 @@ class Dealer(object):
         invocation.correlation_uri = call.procedure
         invocation.correlation_is_anchor = False
         invocation.correlation_is_last = False
-
-        # for internal use by rlinks
-        invocation._router_internal = (
-            session._session_id,  # caller
-            session._authid,
-            session._authrole,
-        )
 
         self._add_invoke_request(
             invocation_request_id,
@@ -1318,8 +1314,8 @@ class Dealer(object):
             # (XXX need test for ^ case)
 
             if cancellation_mode != message.Cancel.SKIP:
-                # FIXME
-                disclose = True
+                # only sent if the callee has already received it with the INVOCATION
+                disclose = invocation_request.forward_for is not None
                 forward_for = None
                 if disclose:
                     if cancel.forward_for:

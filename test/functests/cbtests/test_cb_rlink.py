@@ -245,16 +245,36 @@ def _with_disclose(config, disclose):
     return config
 
 
+def _with_one_link(config, forward):
+    """
+    Returns the node configuration for a single link that forwards in both directions (the
+    default), or without a link for the other node.
+    """
+    config = copy.deepcopy(config)
+    for worker in config["workers"]:
+        for realm in worker.get("realms", []):
+            if not forward:
+                del realm["rlinks"]
+            for rlink in realm.get("rlinks", []):
+                for key in [key for key in rlink if key.startswith("forward_")]:
+                    del rlink[key]
+    return config
+
+
+@pytest.mark.parametrize("links", [1, 2])
 @pytest.mark.parametrize("disclose", [True, False])
 @inlineCallbacks
-def test_r2r_disclosed_identity(request, reactor, virtualenv, monkeypatch, disclose):
+def test_r2r_disclosed_identity(request, reactor, virtualenv, monkeypatch, disclose, links):
     """
     The caller and publisher disclosed on the other node is the actual client (#2132). With
     disclosure off, calls and events arrive as well, but without identity (#2475).
     Tested in both directions.
     """
     for name in ["node0_config", "node1_config"]:
-        monkeypatch.setitem(globals(), name, _with_disclose(globals()[name], disclose))
+        config = _with_disclose(globals()[name], disclose)
+        if links == 1:
+            config = _with_one_link(config, forward=name == "node0_config")
+        monkeypatch.setitem(globals(), name, config)
     yield start_mesh(request, reactor, virtualenv)
 
     alice, alice_details = yield _join(reactor, 9080)  # node0
@@ -301,8 +321,8 @@ def test_r2r_disclosed_identity(request, reactor, virtualenv, monkeypatch, discl
             caller = yield there.call(procedure)
             assert tuple(caller) == expected
     finally:
-        yield alice.leave()
-        yield bob.leave()
+        for session in [alice, bob]:
+            yield session.leave()
 
 
 @inlineCallbacks

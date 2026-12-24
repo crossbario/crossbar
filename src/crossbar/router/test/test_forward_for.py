@@ -287,6 +287,24 @@ class TestDisclosure(unittest.TestCase):
             for session in [link, client]:
                 self.router._broker.detach(session)
 
+    def test_forwarded_over_local_leg(self):
+        """
+        The setting for the role of links also applies to the local leg, which is "trusted".
+        Without such a role on this node, the originating session is disclosed.
+        """
+        self._role("frontend", False)
+        link, client = self._attach("trusted", None, _LocalLeg), self._attach()
+        origin = ((666, "admin", "admin"), [666, link._session_id])
+        hidden = ((None, None, None), None)
+        with mock.patch.object(ApplicationSession, "onMessage"):
+            for disclose, expected in [(None, origin), (True, origin), (False, hidden)]:
+                if disclose is not None:
+                    self._role("rlink", disclose)
+                self.assertEqual(self._event([client], link, FORWARD_FOR), [expected])
+                self.assertEqual(self._invocation(client, link, FORWARD_FOR), expected)
+                self.router._dealer.detach(client)
+                self.router._dealer.attach(client)
+
     def test_local_leg_does_not_leak(self):
         """
         The local leg of a link and other embedded sessions receive message objects: what is
@@ -298,6 +316,21 @@ class TestDisclosure(unittest.TestCase):
         origin = ((sender._session_id, sender._authid, "frontend"), None)
         with mock.patch.object(ApplicationSession, "onMessage"):
             self.assertEqual(self._event([local, client], sender), [origin, ((None, None, None), None)])
+
+    def test_first_hop_traced(self):
+        """
+        When tracing, the last receiver gets its own message.
+        """
+        self._role("frontend", False)
+        self._role("rlink", False)
+        sender, link, client = self._attach(), self._attach("rlink", "cryptosign2"), self._attach()
+        origin = ((sender._session_id, sender._authid, "frontend"), None)
+        hidden = ((None, None, None), None)
+        self.router._factory._worker = mock.Mock()
+        self.router._is_traced = True
+        for receiver, expected in [(link, origin), (client, hidden)]:
+            self.assertEqual(self._event([receiver], sender), [expected])
+            self.router._broker.detach(receiver)
 
     def test_interrupt(self):
         for disclose in [True, False]:
