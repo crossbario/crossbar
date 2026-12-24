@@ -12,11 +12,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import txaio
 from autobahn.util import hlid, hltype, hlval
 from autobahn.wamp import message
-from autobahn.wamp.exception import InvalidPayload, ProtocolError
+from autobahn.wamp.exception import ApplicationError, InvalidPayload, ProtocolError
 from autobahn.wamp.interfaces import ISession
 from txaio import make_logger
 from xbr import FbsObject
 
+from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK
 from crossbar.interfaces import IInventory, IRealmStore
 from crossbar.router import RouterOptions
 from crossbar.router.broker import Broker
@@ -32,6 +33,16 @@ __all__ = (
 
 def _is_client_session(session):
     return hasattr(session, "_session_details")
+
+
+def _is_rlink_session(session):
+    """
+    Check if the session belongs to a router-to-router link: either the local leg of a link of
+    this router (which is embedded), or a link connected from another router node.
+    """
+    if getattr(session, "IS_LOCAL_RLINK_LEG", None) is True:
+        return True
+    return session._authrole == AUTHROLE_RLINK and session._authmethod in AUTHMETHODS_RLINK
 
 
 class Router(object):
@@ -314,12 +325,44 @@ class Router(object):
             self._message_stats["sent"][msg_type] = 0
         self._message_stats["sent"][msg_type] += 1
 
+    def _reject_forward_for(self, session, msg):
+        """
+        Reject a message with ``forward_for`` from a session that is not a router-to-router link:
+        the receiver would take the first entry for the originating session (#2369).
+
+        :returns: The message to process instead, or `None`.
+        """
+        self.log.warn(
+            'rejected {msg_type} with "forward_for" from session {session} (authid="{authid}", authrole="{authrole}"): '
+            "only router-to-router links may forward messages",
+            msg_type=msg.__class__.__name__.upper(),
+            session=session._session_id,
+            authid=session._authid,
+            authrole=session._authrole,
+        )
+        error = ApplicationError.NOT_AUTHORIZED
+        error_args = ['only router-to-router links may use "forward_for"']
+
+        if isinstance(msg, (message.Yield, message.Error)):
+            # the callee does not get a reply, but the caller is waiting for one
+            return message.Error(message.Invocation.MESSAGE_TYPE, msg.request, error, error_args)
+
+        # WAMP has no error reply for CANCEL and for PUBLISH without acknowledge
+        if not isinstance(msg, message.Cancel) and not (isinstance(msg, message.Publish) and not msg.acknowledge):
+            self.send(session, message.Error(msg.MESSAGE_TYPE, msg.request, error, error_args))
+        return None
+
     def process(self, session, msg):
         """
         Implements :func:`autobahn.wamp.interfaces.IRouter.process`
         """
         if self._check_trace(session, msg):
             self.log.info(">>RX>> {msg}", msg=msg)
+
+        if getattr(msg, "forward_for", None) and not _is_rlink_session(session):
+            msg = self._reject_forward_for(session, msg)
+            if msg is None:
+                return
 
         try:
             # Broker
