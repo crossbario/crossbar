@@ -13,9 +13,10 @@ from collections.abc import Mapping, Sequence
 from typing import Dict, Optional
 
 from autobahn import util
+from autobahn.exception import PayloadExceededError
 from autobahn.twisted.wamp import ApplicationRunner, ApplicationSession
 from autobahn.util import hl, hlid, hltype, hluserid, hlval
-from autobahn.wamp.exception import ApplicationError, TransportLost
+from autobahn.wamp.exception import ApplicationError, SerializationError, TransportLost
 from autobahn.wamp.types import (
     CallOptions,
     ComponentConfig,
@@ -24,7 +25,7 @@ from autobahn.wamp.types import (
     SessionIdent,
     SubscribeOptions,
 )
-from twisted.internet.defer import Deferred, inlineCallbacks
+from twisted.internet.defer import CancelledError, Deferred, inlineCallbacks
 from txaio import make_logger, time_ns
 
 from crossbar.common.checkconfig import (
@@ -33,6 +34,7 @@ from crossbar.common.checkconfig import (
     check_dict_args,
     check_realm_name,
 )
+from crossbar.common.error import ERROR_NETWORK_FAILURE, LINK_LOST_DURING_CALL
 from crossbar.common.twisted.endpoint import create_connecting_endpoint_from_config
 
 __all__ = (
@@ -54,6 +56,53 @@ class BridgeSession(ApplicationSession):
 
         self._exclude_authid = None
         self._exclude_authrole = None
+
+        # set while the pending calls of this session are failed because it has ended
+        self._leaving = False
+
+    def onLeave(self, details):
+        # Autobahn fails the pending calls with an ApplicationError that has the reason for closing
+        # the session as error URI: this must not be mistaken for an error of the procedure.
+        self._leaving = True
+        try:
+            return ApplicationSession.onLeave(self, details)
+        finally:
+            self._leaving = False
+
+    def _forwarding_error(self, uri: str, error: Exception) -> ApplicationError:
+        """
+        Get the error for the caller of a call which failed after it was re-issued on this
+        session: never return a result instead, the caller would take it for success (#2467).
+
+        :param uri: The URI of the called procedure.
+        :param error: The exception raised by the call on this session.
+        """
+        if self._leaving or isinstance(error, TransportLost):
+            return ApplicationError(ERROR_NETWORK_FAILURE, LINK_LOST_DURING_CALL)
+
+        # from the procedure, or from the router this session is connected to: pass on unchanged
+        if isinstance(error, ApplicationError):
+            return error
+
+        # Autobahn has its own exception classes for these two
+        if isinstance(error, SerializationError):
+            return ApplicationError(ApplicationError.INVALID_PAYLOAD, *error.args)
+        if isinstance(error, PayloadExceededError):
+            return ApplicationError(ApplicationError.PAYLOAD_SIZE_EXCEEDED, *error.args)
+
+        # the router has interrupted the invocation (the caller already has its answer)
+        if isinstance(error, CancelledError):
+            return ApplicationError(ApplicationError.CANCELED)
+
+        self.log.error(
+            'failed to forward call to "{uri}" over router-to-router link: {error_type}: {error}',
+            uri=uri,
+            error_type=type(error).__name__,
+            error=error,
+        )
+        return ApplicationError(
+            "wamp.error.runtime_error", "call could not be forwarded over the router-to-router link"
+        )
 
     @inlineCallbacks
     def _setup_event_forwarding(self, other):
@@ -301,7 +350,6 @@ class BridgeSession(ApplicationSession):
                 self._regs[reg_id] = reg_details_local
 
             uri = reg_details["uri"]
-            ERR_MSG = [None]
 
             @inlineCallbacks
             def on_call(*args, **kwargs):
@@ -333,7 +381,9 @@ class BridgeSession(ApplicationSession):
                     # the call comes already forwarded from a router node ..
                     if len(details.forward_for) >= 0:
                         self.log.debug("SKIP! already forwarded")
-                        return
+                        raise ApplicationError(
+                            "wamp.error.runtime_error", "call was already forwarded over a router-to-router link"
+                        )
 
                     forward_for = copy.deepcopy(details.forward_for)
                     forward_for.append(this_forward)
@@ -344,17 +394,12 @@ class BridgeSession(ApplicationSession):
 
                 try:
                     result = yield self.call(uri, *args, options=options, **kwargs)
-                except TransportLost:
-                    return
-                except ApplicationError as e:
-                    if e.error not in ["wamp.close.normal"]:
-                        self.log.warn("FAILED TO CALL 1: {} {}".format(type(e), str(e)))
-                    return
                 except Exception as e:
-                    if not ERR_MSG[0]:
-                        self.log.warn("FAILED TO CALL 2: {} {}".format(type(e), str(e)))
-                        ERR_MSG[0] = True
-                    return
+                    # the session the call came from is gone, and hence nobody is left to
+                    # receive the error
+                    if other._transport is None:
+                        return
+                    raise self._forwarding_error(uri, e)
 
                 self.log.info(
                     "RLink forward-invoked call {dir} (options={options})",

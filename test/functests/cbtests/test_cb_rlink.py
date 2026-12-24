@@ -14,12 +14,14 @@ from os.path import join
 
 from functools import partial
 
+from autobahn.exception import PayloadExceededError
 from autobahn.wamp import types, exception
 from autobahn.twisted.util import sleep
 from autobahn.twisted.component import Component
 from twisted.internet.defer import Deferred, FirstError, inlineCallbacks, DeferredList, returnValue
 from twisted.logger import globalLogPublisher
 
+import psutil
 import treq
 import pytest
 
@@ -116,6 +118,7 @@ def start_mesh(request, reactor, virtualenv):
     # we could wait to see text of each node successfully connecting
     # to the other .. or we just wait a bit.
     yield sleep(5)
+    returnValue([protocol0, protocol1])
 
 
 @inlineCallbacks
@@ -363,6 +366,138 @@ def test_client_forward_for_rejected(request, reactor, virtualenv):
     finally:
         for session in [alice, bob, mallory]:
             yield session.leave()
+
+
+def _kill_node(protocol):
+    """
+    Kill a node with all its workers, as in a crash.
+    """
+    controller = psutil.Process(protocol.transport.pid)
+    for process in controller.children(recursive=True) + [controller]:
+        process.kill()
+
+
+@inlineCallbacks
+def _call_error(session, procedure, *args):
+    """
+    Call the procedure, which must fail. Returns the error as received by the caller.
+    """
+    with pytest.raises(exception.ApplicationError) as error:
+        res = yield session.call(procedure, *args)
+        print("unexpected result of {}: {!r}".format(procedure, res))
+    returnValue((error.value.error, list(error.value.args), error.value.kwargs))
+
+
+@inlineCallbacks
+def test_r2r_call_errors(request, reactor, virtualenv, monkeypatch):
+    """
+    An error of a call over a link arrives unchanged at the caller (#2467), in both directions.
+    """
+    config = _with_one_link(node1_config, forward=False)
+    (role,) = [r for r in config["workers"][0]["realms"][0]["roles"] if r["name"] == "rlink"]
+    forbidden = copy.deepcopy(role["permissions"][0])
+    forbidden.update({"uri": "test.forbidden", "match": "exact"})
+    forbidden["allow"]["call"] = False
+    role["permissions"].append(forbidden)
+    monkeypatch.setitem(globals(), "node0_config", _with_one_link(node0_config, forward=True))
+    monkeypatch.setitem(globals(), "node1_config", config)
+    yield start_mesh(request, reactor, virtualenv)
+
+    alice, _ = yield _join(reactor, 9080)  # node0
+    bob, _ = yield _join(reactor, 9081)  # node1
+
+    def fail(kind):
+        if kind == "application":
+            raise exception.ApplicationError("com.example.denied", "no access", 23, reason="invalid amount")
+        if kind == "payload":
+            raise exception.ApplicationError("wamp.error.payload_size_exceeded", "too large")
+        if kind == "other":
+            raise ValueError("invalid value")
+
+    try:
+        for name, here, there in [("alice", alice, bob), ("bob", bob, alice)]:
+            procedure = "test.fail.{}".format(name)
+            yield here.register(fail, procedure)
+            yield _wait_until_forwarded(there, "wamp.registration.lookup", procedure)
+
+            for kind, expected in [
+                ("application", ("com.example.denied", ["no access", 23], {"reason": "invalid amount"})),
+                ("other", ("wamp.error.runtime_error", ["invalid value"], {})),
+            ]:
+                res = yield _call_error(there, procedure, kind)
+                assert res == expected
+
+            # Autobahn has an own exception class for this error
+            with pytest.raises(PayloadExceededError, match="too large"):
+                yield there.call(procedure, "payload")
+
+            # a result which is None is still a result
+            res = yield there.call(procedure, "none")
+            assert res is None
+
+        # an error of the other router: the link may not call this procedure on node1
+        yield bob.register(lambda: "called", "test.forbidden")
+        yield _wait_until_forwarded(alice, "wamp.registration.lookup", "test.forbidden")
+        error, _, _ = yield _call_error(alice, "test.forbidden")
+        assert error == "wamp.error.not_authorized"
+    finally:
+        for session in [alice, bob]:
+            yield session.leave()
+
+
+@pytest.mark.parametrize("caller_node", [0, 1])
+@inlineCallbacks
+def test_r2r_link_lost_during_call(request, reactor, virtualenv, monkeypatch, caller_node):
+    """
+    When the link is lost during a call, the caller gets an error saying so (#2467): the call
+    was not canceled, and the procedure may have been executed. The one link is opened by node0,
+    hence the caller is on the node which opened, or on the node which accepted the link.
+    """
+    monkeypatch.setitem(globals(), "node0_config", _with_one_link(node0_config, forward=True))
+    monkeypatch.setitem(globals(), "node1_config", _with_one_link(node1_config, forward=False))
+    nodes = yield start_mesh(request, reactor, virtualenv)
+
+    caller, _ = yield _join(reactor, 9080 + caller_node)
+    local, _ = yield _join(reactor, 9080 + caller_node)
+    remote, _ = yield _join(reactor, 9081 - caller_node)
+    leaver, _ = yield _join(reactor, 9081 - caller_node)
+    called = {}
+
+    def register(session, name):
+        called[name] = Deferred()
+
+        def procedure():
+            called[name].callback(None)
+            return Deferred()
+
+        return session.register(procedure, "test.wait.{}".format(name))
+
+    @inlineCallbacks
+    def call(name):
+        # returns when the call has arrived at the callee
+        yield _wait_until_forwarded(caller, "wamp.registration.lookup", "test.wait.{}".format(name))
+        res = _call_error(caller, "test.wait.{}".format(name))
+        res.addTimeout(20, reactor)
+        yield called[name]
+        returnValue([res])
+
+    for name, session in [("local", local), ("remote", remote), ("leaver", leaver)]:
+        yield register(session, name)
+
+    # a callee which leaves during a call: canceled, on this node as well as on the other one
+    for name, session in [("local", local), ("leaver", leaver)]:
+        (res,) = yield call(name)
+        yield session.leave()
+        error, _, _ = yield res
+        assert error == "wamp.error.canceled"
+
+    # the link is lost
+    (res,) = yield call("remote")
+    _kill_node(nodes[1 - caller_node])
+    error, args, _ = yield res
+    assert error == "wamp.error.network_failure"
+    assert "may or may not have been executed" in args[0]
+    yield caller.leave()
 
 
 node0_pubkey = """

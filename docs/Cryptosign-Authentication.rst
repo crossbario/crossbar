@@ -370,3 +370,9 @@ realm has no role ``rlink``, the identity is disclosed. The other ``permissions`
 limit the links a node accepts, not the ones it opens itself. With ``disclose`` on, the client receives in ``forward_for`` also the
 sessions of the links the message has passed, that is parts of the topology of your nodes. A
 future release may add a separate option for this.
+
+The caller of a procedure on another node receives the error of the procedure, or of the router
+there, unchanged. In addition, ``wamp.error.network_failure`` says that the link was lost during
+the call: the procedure may or may not have been executed, so only repeat calls for which that is
+safe. This is different from ``wamp.error.canceled``, which the caller receives if the call was
+canceled, or if the callee itself has disconnected during the call.
