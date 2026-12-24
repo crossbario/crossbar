@@ -334,7 +334,7 @@ class BridgeSession(ApplicationSession):
 
                 this_forward = {
                     "session": details.caller,
-                    "authid": details.caller_authrole,
+                    "authid": details.caller_authid,
                     "authrole": details.caller_authrole,
                 }
 
