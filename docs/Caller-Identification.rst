@@ -44,6 +44,9 @@ In the above example, the caller identity for callers which have the
 role ``anonymous`` is diclosed to all callees. Limiting this to specific
 URIs or URI patterns works just like for other permissions.
 
+For calls and events forwarded over router-to-router links, see
+:doc:`Router-to-router links <Cryptosign-Authentication>`.
+
 We provide a `full working
 example <https://github.com/crossbario/crossbar-examples/tree/master/disclose>`__.
 

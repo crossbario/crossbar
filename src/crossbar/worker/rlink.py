@@ -16,7 +16,6 @@ from autobahn import util
 from autobahn.twisted.wamp import ApplicationRunner, ApplicationSession
 from autobahn.util import hl, hlid, hltype, hluserid, hlval
 from autobahn.wamp.exception import ApplicationError, TransportLost
-from autobahn.wamp.message import Event, Invocation
 from autobahn.wamp.types import (
     CallOptions,
     ComponentConfig,
@@ -55,14 +54,6 @@ class BridgeSession(ApplicationSession):
 
         self._exclude_authid = None
         self._exclude_authrole = None
-
-    def onMessage(self, msg):
-        if msg._router_internal is not None:
-            if isinstance(msg, Event):
-                msg.publisher, msg.publisher_authid, msg.publisher_authrole = msg._router_internal
-            elif isinstance(msg, Invocation):
-                msg.caller, msg.caller_authid, msg.caller_authrole = msg._router_internal
-        return super(BridgeSession, self).onMessage(msg)
 
     @inlineCallbacks
     def _setup_event_forwarding(self, other):

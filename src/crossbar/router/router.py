@@ -17,7 +17,7 @@ from autobahn.wamp.interfaces import ISession
 from txaio import make_logger
 from xbr import FbsObject
 
-from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK
+from crossbar.common.authrole import AUTHROLE_RLINK, is_rlink_session
 from crossbar.interfaces import IInventory, IRealmStore
 from crossbar.router import RouterOptions
 from crossbar.router.broker import Broker
@@ -33,16 +33,6 @@ __all__ = (
 
 def _is_client_session(session):
     return hasattr(session, "_session_details")
-
-
-def _is_rlink_session(session):
-    """
-    Check if the session belongs to a router-to-router link: either the local leg of a link of
-    this router (which is embedded), or a link connected from another router node.
-    """
-    if getattr(session, "IS_LOCAL_RLINK_LEG", None) is True:
-        return True
-    return session._authrole == AUTHROLE_RLINK and session._authmethod in AUTHMETHODS_RLINK
 
 
 class Router(object):
@@ -325,23 +315,21 @@ class Router(object):
             self._message_stats["sent"][msg_type] = 0
         self._message_stats["sent"][msg_type] += 1
 
-    def _reject_forward_for(self, session, msg):
+    def _reject(self, session, msg, error, reason):
         """
-        Reject a message with ``forward_for`` from a session that is not a router-to-router link:
-        the receiver would take the first entry for the originating session (#2369).
+        Reject a message with missing or illegal ``forward_for``.
 
         :returns: The message to process instead, or `None`.
         """
         self.log.warn(
-            'rejected {msg_type} with "forward_for" from session {session} (authid="{authid}", authrole="{authrole}"): '
-            "only router-to-router links may forward messages",
+            'rejected {msg_type} from session {session} (authid="{authid}", authrole="{authrole}"): {reason}',
             msg_type=msg.__class__.__name__.upper(),
             session=session._session_id,
             authid=session._authid,
             authrole=session._authrole,
+            reason=reason,
         )
-        error = ApplicationError.NOT_AUTHORIZED
-        error_args = ['only router-to-router links may use "forward_for"']
+        error_args = [reason]
 
         if isinstance(msg, (message.Yield, message.Error)):
             # the callee does not get a reply, but the caller is waiting for one
@@ -359,8 +347,22 @@ class Router(object):
         if self._check_trace(session, msg):
             self.log.info(">>RX>> {msg}", msg=msg)
 
-        if getattr(msg, "forward_for", None) and not _is_rlink_session(session):
-            msg = self._reject_forward_for(session, msg)
+        if is_rlink_session(session):
+            # without "forward_for", the link itself would be taken for the originating session - which
+            # it only is when using the meta API (#2475)
+            if isinstance(msg, (message.Call, message.Publish)) and not msg.forward_for:
+                uri = msg.procedure if isinstance(msg, message.Call) else msg.topic
+                if not uri.startswith("wamp."):
+                    self._reject(session, msg, ApplicationError.INVALID_ARGUMENT, 'missing "forward_for" in message')
+                    return
+        elif getattr(msg, "forward_for", None):
+            # the receiver would take the first entry for the originating session (#2369)
+            msg = self._reject(
+                session,
+                msg,
+                ApplicationError.NOT_AUTHORIZED,
+                'only router-to-router links may use "forward_for"',
+            )
             if msg is None:
                 return
 
@@ -551,6 +553,27 @@ class Router(object):
             return authorization
 
         d.addCallback(got_authorization)
+
+        # the local leg of a link runs as "trusted". What it forwards comes from the other node, so
+        # disclosure is up to the role of links, as for links connected from other nodes (#2475)
+        if (
+            getattr(session, "IS_LOCAL_RLINK_LEG", None) is True
+            and AUTHROLE_RLINK in self._roles
+            and action in ["call", "publish"]
+            and not uri.startswith("wamp.")
+        ):
+
+            def got_rlink_authorization(rlink_authorization, authorization):
+                disclose = isinstance(rlink_authorization, dict) and rlink_authorization.get("disclose", False)
+                return dict(authorization, disclose=disclose)
+
+            def get_rlink_authorization(authorization):
+                d2 = txaio.as_future(self._roles[AUTHROLE_RLINK].authorize, session, uri, action, options)
+                d2.addCallback(got_rlink_authorization, authorization)
+                return d2
+
+            d.addCallback(get_rlink_authorization)
+
         return d
 
     def validate(

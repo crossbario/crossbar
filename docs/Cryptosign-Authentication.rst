@@ -360,3 +360,13 @@ A node with the role ``rlink`` anywhere else in its configuration does not start
 another authentication method, a component or a proxy worker. A dynamic authenticator cannot
 assign it either. A linked node is trusted to name the client a message comes from: only list
 the keys of nodes you trust this far, and limit the ``permissions`` to the URIs they need.
+
+Links always receive the identity of the originating client, which they need to forward a
+message. ``disclose`` controls what the client that finally receives a call or event gets to
+see. On its node the message arrives from the link, hence the setting for the role ``rlink``
+applies there, also if the node of the originating client does not disclose it: use the same
+setting on all nodes. This includes nodes which only open links, but do not accept any: if the
+realm has no role ``rlink``, the identity is disclosed. The other ``permissions`` of the role only
+limit the links a node accepts, not the ones it opens itself. With ``disclose`` on, the client receives in ``forward_for`` also the
+sessions of the links the message has passed, that is parts of the topology of your nodes. A
+future release may add a separate option for this.

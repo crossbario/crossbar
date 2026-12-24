@@ -23,6 +23,7 @@ from autobahn.wamp.message import (
 from txaio import make_logger
 
 from crossbar._util import hlflag, hlid, hltype
+from crossbar.common.authrole import is_rlink_session
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
 
@@ -436,28 +437,38 @@ class Broker(object):
                     else:
                         disclose = False
 
-                    forward_for = None
-                    if disclose:
-                        if publish.forward_for:
-                            publisher = publish.forward_for[0]["session"]
-                            publisher_authid = publish.forward_for[0]["authid"]
-                            publisher_authrole = publish.forward_for[0]["authrole"]
-                            assert session._session_id is not None
-                            forward_for = publish.forward_for + [
-                                {
-                                    "session": session._session_id,
-                                    "authid": session._authid,
-                                    "authrole": session._authrole,
-                                }
-                            ]
-                        else:
-                            publisher = session._session_id
-                            publisher_authid = session._authid
-                            publisher_authrole = session._authrole
+                    # the originating session is always sent to router-to-router links, which need it to
+                    # forward the message. A client (the final receiver) only gets it if disclosed, together
+                    # with the sessions of the links on the way. This could be split into separate options
+                    # for the publisher and for the links in the future (#2475).
+                    #
+                    if publish.forward_for:
+                        # forwarded event: ultimate publisher is the first in forward_for
+                        origin = publish.forward_for[0]
+
+                        # append this session (a r2r link) to forward_for
+                        assert session._session_id is not None
+                        origin_forward_for = publish.forward_for + [
+                            {
+                                "session": session._session_id,
+                                "authid": session._authid,
+                                "authrole": session._authrole,
+                            }
+                        ]
                     else:
-                        publisher = None
-                        publisher_authid = None
-                        publisher_authrole = None
+                        # non-forwarded event: ultimate publisher is this session
+                        origin = {
+                            "session": session._session_id,
+                            "authid": session._authid,
+                            "authrole": session._authrole,
+                        }
+                        origin_forward_for = None
+
+                    # what is disclosed to clients
+                    publisher = origin["session"] if disclose else None
+                    publisher_authid = origin["authid"] if disclose else None
+                    publisher_authrole = origin["authrole"] if disclose else None
+                    forward_for = origin_forward_for if disclose else None
 
                     # skip publisher
                     #
@@ -606,11 +617,17 @@ class Broker(object):
                             msg.correlation_uri = publish.topic
                             msg.correlation_is_anchor = False
                             msg.correlation_is_last = False
-                            msg._router_internal = (
-                                session._session_id,  # publisher
-                                session._authid,
-                                session._authrole,
-                            )
+
+                            # links get their own message if the publisher isn't disclosed to clients
+                            rlink_msg = msg
+                            if not disclose:
+                                rlink_msg = copy.copy(msg)
+                                # the copy shares the serialization cache otherwise!
+                                rlink_msg.uncache()
+                                rlink_msg.publisher = origin["session"]
+                                rlink_msg.publisher_authid = origin["authid"]
+                                rlink_msg.publisher_authrole = origin["authrole"]
+                                rlink_msg.forward_for = origin_forward_for
 
                             chunk_size = self._options.event_dispatching_chunk_size
 
@@ -644,6 +661,12 @@ class Broker(object):
                                 last_msg.correlation_is_anchor = False
                                 last_msg.correlation_is_last = True
 
+                                last_rlink_msg = copy.deepcopy(rlink_msg)
+                                last_rlink_msg.correlation_id = msg.correlation_id
+                                last_rlink_msg.correlation_uri = msg.correlation_uri
+                                last_rlink_msg.correlation_is_anchor = False
+                                last_rlink_msg.correlation_is_last = True
+
                             def _notify_some(receivers):
                                 # we do a first pass over the proposed chunk of receivers
                                 # because not all of them will have a transport, and if this
@@ -670,7 +693,9 @@ class Broker(object):
                                     for receiver in receivers_this_chunk:
                                         # send out WAMP msg to peer
                                         try:
-                                            self._router.send(receiver, msg)
+                                            self._router.send(
+                                                receiver, rlink_msg if is_rlink_session(receiver) else msg
+                                            )
                                         except PayloadExceededError as e:
                                             self.log.warn(
                                                 "could not dispatch event to receiver {receiver} (subscription_id={subscription_id}, publication_id={publication_id}): {err}",
@@ -688,7 +713,9 @@ class Broker(object):
                                     # last chunk, so last receiver gets the different message
                                     for receiver in receivers_this_chunk[:-1]:
                                         try:
-                                            self._router.send(receiver, msg)
+                                            self._router.send(
+                                                receiver, rlink_msg if is_rlink_session(receiver) else msg
+                                            )
                                         except PayloadExceededError as e:
                                             self.log.warn(
                                                 "could not dispatch event to receiver {receiver} (subscription_id={subscription_id}, publication_id={publication_id}): {err}",
@@ -707,7 +734,9 @@ class Broker(object):
                                     if receivers_this_chunk:
                                         receiver = receivers_this_chunk[-1]
                                         try:
-                                            self._router.send(receiver, last_msg)
+                                            self._router.send(
+                                                receiver, last_rlink_msg if is_rlink_session(receiver) else last_msg
+                                            )
                                         except PayloadExceededError as e:
                                             self.log.warn(
                                                 "could not dispatch event to receiver {receiver} (subscription_id={subscription_id}, publication_id={publication_id}): {err}",
