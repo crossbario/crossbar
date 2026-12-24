@@ -243,7 +243,7 @@ def test_proxy_service_session(reactor, proxy_node, port):
         assert details["ticket"] == "secret"
         return {"realm": realm, "authid": authid, "role": "app"}
 
-    yield auth_session.register(authenticate, "test.authenticate")
+    registration = yield auth_session.register(authenticate, "test.authenticate")
     try:
         session, details = yield _join(
             reactor, port, authentication={"ticket": {"authid": "alice", "ticket": "secret"}}
@@ -252,6 +252,8 @@ def test_proxy_service_session(reactor, proxy_node, port):
         assert (details.authid, details.authrole) == ("alice", "app")
         session.leave()
     finally:
+        # wait until the router has removed it: the next test registers the same procedure
+        yield registration.unregister()
         auth_session.leave()
 
 
