@@ -146,12 +146,15 @@ class PendingAuth:
             return Deny(ApplicationError.NO_SUCH_ROLE, message="no authrole assigned")
 
         # the role of router-to-router links requires that the other router node has authenticated
-        # with its key on this connection - no other authmethod may assign it (#2369)
-        if self._authrole == AUTHROLE_RLINK and self._authmethod not in AUTHMETHODS_RLINK:
+        # with its key on this connection, and that the key is listed in the node configuration:
+        # no other authmethod, and no dynamic authenticator may assign it (#2369)
+        if self._authrole == AUTHROLE_RLINK and (
+            self._authmethod not in AUTHMETHODS_RLINK or self._config.get("type", None) != "static"
+        ):
             return Deny(
                 ApplicationError.NOT_AUTHORIZED,
-                message='role "{}" is reserved for router-to-router links and cannot be assigned by authmethod "{}"'.format(
-                    self._authrole, self._authmethod
+                message='role "{}" is reserved for router-to-router links and cannot be assigned by {} authmethod "{}"'.format(
+                    self._authrole, self._config.get("type", None), self._authmethod
                 ),
             )
 

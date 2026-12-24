@@ -308,3 +308,55 @@ configuration:
   key. When set, the connecting leg verifies the router's proof is from exactly
   that key (ABORT on mismatch); without it, the proof shows possession of *a*
   key, not necessarily the expected one.
+
+The accepting node must assign the role ``rlink`` to the linked nodes. This name is
+fixed: only sessions with this role may forward messages for other sessions
+(``forward_for``), the messages of all others are rejected. The role is configured in two
+places on a router worker:
+
+.. code-block:: json
+
+    {
+        "type": "router",
+        "realms": [
+            {
+                "name": "realm1",
+                "roles": [
+                    {
+                        "name": "rlink",
+                        "permissions": [
+                            {
+                                "uri": "",
+                                "match": "prefix",
+                                "allow": {"call": true, "register": true, "publish": true, "subscribe": true},
+                                "disclose": {"caller": true, "publisher": true}
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "transports": [
+            {
+                "type": "rawsocket",
+                "endpoint": {"type": "tcp", "port": 8090},
+                "auth": {
+                    "cryptosign2": {
+                        "type": "static",
+                        "principals": {
+                            "node2": {
+                                "realm": "realm1",
+                                "role": "rlink",
+                                "authorized_keys": ["<public key of node2>"]
+                            }
+                        }
+                    }
+                }
+            }
+        ]
+    }
+
+A node with the role ``rlink`` anywhere else in its configuration does not start, e.g. for
+another authentication method, a component or a proxy worker. A dynamic authenticator cannot
+assign it either. A linked node is trusted to name the client a message comes from: only list
+the keys of nodes you trust this far, and limit the ``permissions`` to the URIs they need.
