@@ -377,7 +377,7 @@ class FabricRouterTrace(object):
                         response = {
                             "session_id": session._session_id,
                             "authid": session._authid,
-                            "authrole": session._authid,
+                            "authrole": session._authrole,
                             "enc_algo": msg.enc_algo,
                             "enc_key": msg.enc_key,
                             "enc_serializer": msg.enc_serializer,
