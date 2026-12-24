@@ -10,6 +10,7 @@ from unittest import mock
 from autobahn.exception import PayloadExceededError
 from autobahn.wamp import message, role
 from autobahn.wamp.exception import ApplicationError, SerializationError, TransportLost
+from autobahn.wamp.request import Registration
 from autobahn.wamp.types import CallDetails, CloseDetails, ComponentConfig
 from twisted.internet.defer import succeed
 from twisted.trial import unittest
@@ -48,7 +49,7 @@ class TestForwardedCallErrors(unittest.TestCase):
         return session, other, other.register.call_args.args[0]
 
     def _call(self, on_call):
-        details = CallDetails(mock.Mock(), caller=2, caller_authid="user2", caller_authrole="frontend")
+        details = CallDetails(Registration(None, 1, URI, None), caller=2, caller_authid="user2", caller_authrole="frontend")
         return on_call("arg", details=details)
 
     def _assert_network_failure(self, res):
