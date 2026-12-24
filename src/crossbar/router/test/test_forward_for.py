@@ -8,12 +8,13 @@
 from unittest import mock
 
 from autobahn.wamp import message, role
-from autobahn.wamp.types import Accept, Deny, HelloDetails, TransportDetails
+from autobahn.wamp.types import Accept, CloseDetails, Deny, HelloDetails, TransportDetails
 from twisted.trial import unittest
 
 from crossbar.router.auth import anonymous, cryptosign
 from crossbar.router.role import RouterRoleStaticAuth
 from crossbar.router.router import RouterFactory
+from crossbar.router.session import RouterSession
 from crossbar.worker.rlink import RLinkLocalSession
 from crossbar.worker.types import RouterRealm
 
@@ -133,6 +134,24 @@ class TestForwardFor(unittest.TestCase):
         self.router.process(self.client, message.Publish(7, "com.example.topic", forward_for=FORWARD_FOR))
         self.assertEqual((self.client.received, self.other.received), ([], []))
 
+    def test_testament_dropped(self):
+        """
+        The router publishes a testament for the session that left it.
+        """
+        self._prepare()
+        session = RouterSession(self.router._factory)
+        session._router = self.router
+        session._session_id, session._realm = 3, "realm1"
+        session._authid, session._authrole, session._authmethod = "user3", "frontend", "anonymous"
+        self.router.attach(session)
+        for scope in ["detached", "destroyed"]:
+            testament = message.Publish(7, "com.example.topic", args=[scope], forward_for=FORWARD_FOR)
+            session._testaments[scope].append(testament)
+        session._testaments["destroyed"].append(message.Publish(8, "com.example.topic", args=["honest"]))
+        with mock.patch.object(self.router, "_session_left"):
+            session.onLeave(CloseDetails())
+        self.assertEqual([msg.args for msg in self.other.received], [["honest"]])
+
     def test_cancel_dropped(self):
         self._prepare()
         self.router.process(self.client, message.Call(6, "com.example.proc"))
@@ -177,6 +196,11 @@ class TestRLinkRoleAssignment(unittest.TestCase):
         config = {"type": "static", "principals": {}}
         self.assertIsNone(self._assign(cryptosign.PendingAuthCryptosign2, config))
         self.assertIsNone(self._assign(cryptosign.PendingAuthCryptosign, config))
+
+    def test_dynamic_authenticator_denied(self):
+        for config in [{"type": "dynamic", "authenticator": "a.b"}, {"type": "function", "create": "a.b"}]:
+            for klass in [cryptosign.PendingAuthCryptosign2, cryptosign.PendingAuthCryptosign]:
+                self.assertIsInstance(self._assign(klass, config), Deny)
 
     def test_proxy_denied(self):
         config = {"type": "static", "principals": {}}
