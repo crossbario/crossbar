@@ -279,6 +279,46 @@ def test_r2r_disclosed_identity(request, reactor, virtualenv):
         yield bob.leave()
 
 
+@inlineCallbacks
+def test_client_forward_for_rejected(request, reactor, virtualenv):
+    """
+    A client can not claim to publish or call for another session (#2369): the message is
+    rejected, and arrives neither on this node nor on the other one.
+    """
+    yield start_mesh(request, reactor, virtualenv)
+
+    alice, _ = yield _join(reactor, 9080)  # node0
+    bob, _ = yield _join(reactor, 9081)  # node1
+    mallory, _ = yield _join(reactor, 9080)  # node0
+    forged = [{"session": 666, "authid": "admin", "authrole": "admin"}]
+    received = []
+
+    try:
+        for name, session in [("alice", alice), ("bob", bob)]:
+            yield session.register(lambda: received.append("call"), "test.proc.{}".format(name))
+            yield session.subscribe(lambda: received.append("event"), "test.topic.{}".format(name))
+        yield _wait_until_forwarded(mallory, "wamp.registration.lookup", "test.proc.bob")
+        yield _wait_until_forwarded(mallory, "wamp.subscription.lookup", "test.topic.bob")
+
+        for name in ["alice", "bob"]:
+            with pytest.raises(exception.ApplicationError) as error:
+                yield mallory.call("test.proc.{}".format(name), options=types.CallOptions(forward_for=forged))
+            assert error.value.error == "wamp.error.not_authorized"
+
+            with pytest.raises(exception.ApplicationError) as error:
+                yield mallory.publish(
+                    "test.topic.{}".format(name),
+                    options=types.PublishOptions(acknowledge=True, forward_for=forged),
+                )
+            assert error.value.error == "wamp.error.not_authorized"
+
+        yield sleep(1)
+        assert received == []
+    finally:
+        for session in [alice, bob, mallory]:
+            yield session.leave()
+
+
 node0_pubkey = """
 creator: integration-test
 created-at: 2020-05-14T00:00:00.000Z
