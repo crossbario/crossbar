@@ -28,6 +28,7 @@ from autobahn.wamp.types import (
 from twisted.internet.defer import CancelledError, Deferred, inlineCallbacks
 from txaio import make_logger, time_ns
 
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.common.checkconfig import (
     InvalidConfigException,
     check_connecting_transport,
@@ -1158,7 +1159,7 @@ class RLinkManager(object):
         local_realm = self._realm.config["name"]
 
         local_authid = link_config.authid or util.generate_serial_number()
-        local_authrole = "trusted"
+        local_authrole = AUTHROLE_TRUSTED
         local_config = ComponentConfig(local_realm, local_extra)
         local_session = RLinkLocalSession(local_config)
 

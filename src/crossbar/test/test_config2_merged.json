@@ -116,7 +116,7 @@
                     "auth": {
                         "anonymous": {
                             "type": "static",
-                            "role": "trusted"
+                            "role": "user-backend"
                         }
                     }
                 },

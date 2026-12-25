@@ -26,6 +26,7 @@ from xbr import make_w3
 
 from crossbar._util import hl, hlid, hltype, hlval, merge_config
 from crossbar.common import checkconfig
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.edge.node import node
 from crossbar.master.mrealm.mrealm import ManagementRealm
 from crossbar.master.node.roles import BUILTIN_ROLES
@@ -259,7 +260,7 @@ class FabricServiceNodeManager(ApplicationSession):
             realm_id = realm_name
             await self.call("crossbar.worker.{}.start_router_realm".format(router_id), realm_id, realm_config)
 
-            for role_id in ["owner-role", "backend-role", "node-role", "public-role"]:
+            for role_id in ["owner-role", "backend-role", "user-backend-role", "node-role", "public-role"]:
                 await self.call(
                     "crossbar.worker.{}.start_router_realm_role".format(router_id),
                     realm_id,
@@ -365,7 +366,7 @@ class FabricServiceNodeManager(ApplicationSession):
 
             # stop the router roles
             if True:
-                for role_id in ["owner-role", "backend-role", "node-role", "public-role"]:
+                for role_id in ["owner-role", "backend-role", "user-backend-role", "node-role", "public-role"]:
                     await self.call("crossbar.worker.{}.stop_router_realm_role".format(router_id), realm_name, role_id)
 
             #  stop the realm
@@ -603,7 +604,7 @@ class FabricCenterNode(node.FabricNode):
             config=config, reactor=self._reactor, personality=self.personality, node=self
         )
         router = self._router_factory.get(self._realm)
-        self._router_session_factory.add(self._bridge_session, router, authrole="trusted")
+        self._router_session_factory.add(self._bridge_session, router, authrole=AUTHROLE_TRUSTED)
         yield extra["ready"]
 
     def _add_extra_controller_components(self, controller_options):

@@ -18,6 +18,7 @@ from twisted.internet.defer import Deferred, DeferredList, inlineCallbacks, mayb
 from twisted.python.failure import Failure
 
 from crossbar._util import class_name, hlid, hltype, hlval
+from crossbar.common.authrole import AUTHROLE_TRUSTED, check_embedded_authrole
 from crossbar.router.router import RouterFactory
 from crossbar.router.service import RouterServiceAgent
 from crossbar.router.session import RouterSessionFactory
@@ -375,7 +376,7 @@ class RouterController(TransportController):
         cfg = ComponentConfig(realm_name, extra)
 
         # wamp meta api only allowed for "trusted" sessions
-        svc_authrole = "trusted"
+        svc_authrole = AUTHROLE_TRUSTED
 
         # each worker is run under its own dedicated WAMP auth role
         # svc_authrole = 'crossbar.worker.{}'.format(self._worker_id)
@@ -488,7 +489,7 @@ class RouterController(TransportController):
         :returns: True if realm is running.
         :rtype: bool
         """
-        authrole = authrole or "trusted"
+        authrole = authrole or AUTHROLE_TRUSTED
         result = realm in self.realm_to_id and self.realm_to_id[realm] in self.realms
         if result:
             realm_id = self.realm_to_id[realm]
@@ -510,7 +511,7 @@ class RouterController(TransportController):
         return result
 
     def set_service_session(self, session, realm, authrole):
-        authrole = authrole or "trusted"
+        authrole = authrole or AUTHROLE_TRUSTED
         if realm not in self._service_sessions:
             self._service_sessions[realm] = {}
         self._service_sessions[realm][authrole] = session
@@ -523,7 +524,7 @@ class RouterController(TransportController):
         )
 
     def get_service_session(self, realm, authrole):
-        authrole = authrole or "trusted"
+        authrole = authrole or AUTHROLE_TRUSTED
         session = None
         if realm in self._service_sessions:
             if authrole in self._service_sessions[realm]:
@@ -772,6 +773,9 @@ class RouterController(TransportController):
             raise ApplicationError("crossbar.error.invalid_configuration", emsg)
         else:
             self.log.debug("Starting {type}-component on router.", type=config["type"])
+
+        # the management API can start a component which was not checked with the node configuration
+        check_embedded_authrole(config.get("role", "anonymous"))
 
         # resolve references to other entities
         #

@@ -14,6 +14,7 @@ from txaio import make_logger
 from xbr._secmod import SecurityModuleMemory
 
 from crossbar._util import hl, hlid, hltype, hluserid
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.common.checkconfig import NODE_SHUTDOWN_ON_WORKER_EXIT
 from crossbar.common.key import _maybe_generate_node_key
 from crossbar.node.controller import NodeController
@@ -409,7 +410,7 @@ class Node(object):
         # always add a realm service session
         cfg = ComponentConfig(self._realm, controller=self._controller)
         rlm.session = (self.ROUTER_SERVICE)(cfg, router)
-        self._router_session_factory.add(rlm.session, router, authid="serviceagent", authrole="trusted")
+        self._router_session_factory.add(rlm.session, router, authid="serviceagent", authrole=AUTHROLE_TRUSTED)
         self.log.info(
             "{func} router service agent session attached [{router_service}]",
             func=hltype(self.start),

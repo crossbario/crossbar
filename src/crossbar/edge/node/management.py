@@ -20,6 +20,7 @@ from twisted.internet.task import LoopingCall
 from txaio import make_logger, time_ns
 
 from crossbar._util import hl, hlid, hltype
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 
 __all__ = ("NodeManagementSession", "NodeManagementBridgeSession")
 
@@ -304,7 +305,7 @@ class NodeManagementBridgeSession(ApplicationSession):
         self._management_realm = None
         self._node_id = None
         self._regs = {}
-        self._authrole = "trusted"
+        self._authrole = AUTHROLE_TRUSTED
         self._authmethod = "trusted"
         self._sub_on_mgmt = None
         self._sub_on_reg_create = None

@@ -17,7 +17,7 @@ from autobahn.wamp.interfaces import ISession
 from txaio import make_logger
 from xbr import FbsObject
 
-from crossbar.common.authrole import AUTHROLE_RLINK, is_rlink_session
+from crossbar.common.authrole import AUTHROLE_RLINK, AUTHROLE_TRUSTED, is_rlink_session
 from crossbar.interfaces import IInventory, IRealmStore
 from crossbar.router import RouterOptions
 from crossbar.router.broker import Broker
@@ -42,7 +42,7 @@ class Router(object):
 
     log = make_logger()
 
-    RESERVED_ROLES = ["trusted"]
+    RESERVED_ROLES = [AUTHROLE_TRUSTED]
     """
     Roles with these URIs are built-in and cannot be added/dropped.
     """
@@ -86,7 +86,7 @@ class Router(object):
 
         self._trace_traffic = False
         self._trace_traffic_roles_include = None
-        self._trace_traffic_roles_exclude = ["trusted"]
+        self._trace_traffic_roles_exclude = [AUTHROLE_TRUSTED]
 
         # map: session_id -> session
         self._session_id_to_session: Dict[int, ISession] = {}
@@ -104,7 +104,7 @@ class Router(object):
         self._dealer = self.dealer(self, factory._reactor, self._options)
         self._attached = 0
 
-        self._roles = {"trusted": RouterTrustedRole(self, "trusted")}
+        self._roles = {AUTHROLE_TRUSTED: RouterTrustedRole(self, AUTHROLE_TRUSTED)}
 
         # FIXME: this was previously just checking for existence of
         # self._factory._worker._maybe_trace_tx_msg / _maybe_trace_rx_msg
@@ -527,7 +527,7 @@ class Router(object):
                     authorization["disclose"] = False
 
             auto_disclose_trusted = True
-            if auto_disclose_trusted and authrole == "trusted" and action in ["call", "publish"]:
+            if auto_disclose_trusted and authrole == AUTHROLE_TRUSTED and action in ["call", "publish"]:
                 authorization["disclose"] = True
 
             if not cached_authorization and authorization.get("cache", False):

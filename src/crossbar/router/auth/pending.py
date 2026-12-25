@@ -16,7 +16,7 @@ from twisted.internet.defer import Deferred
 from txaio import make_logger
 
 from crossbar._util import hlid, hltype
-from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK
+from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK, AUTHROLE_TRUSTED, TRUSTED_DENIED
 from crossbar.interfaces import IRealmContainer
 
 __all__ = ("PendingAuth",)
@@ -145,6 +145,11 @@ class PendingAuth:
         if not self._authrole:
             return Deny(ApplicationError.NO_SUCH_ROLE, message="no authrole assigned")
 
+        # sessions of Crossbar.io itself are embedded in the router and do not authenticate: this
+        # is not only about the configuration, also a dynamic authenticator or a proxy may ask for it (#2370)
+        if self._authrole == AUTHROLE_TRUSTED:
+            return Deny(ApplicationError.NOT_AUTHORIZED, message=TRUSTED_DENIED)
+
         # the role of router-to-router links requires that the other router node has authenticated
         # with its key on this connection, and that the key is listed in the node configuration:
         # no other authmethod, and no dynamic authenticator may assign it (#2369)
@@ -165,9 +170,7 @@ class PendingAuth:
             )
 
         # if role is not running on realm, bail out now!
-        if self._authrole not in ["trusted", "anonymous"] and not self._realm_container.has_role(
-            self._realm, self._authrole
-        ):
+        if self._authrole != "anonymous" and not self._realm_container.has_role(self._realm, self._authrole):
             return Deny(
                 ApplicationError.NO_SUCH_ROLE,
                 message='realm "{}" has no role "{}"'.format(self._realm, self._authrole),

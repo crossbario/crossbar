@@ -67,6 +67,20 @@ might have the following set of permissions:
 4. Allow to **publish** to any topic that starts with URI
    ``com.example.frontend``
 
+.. _reserved-roles:
+
+Reserved Roles
+~~~~~~~~~~~~~~
+
+Two roles have a fixed meaning, and a node which uses them anywhere else in its configuration
+does not start:
+
+* ``trusted`` is only for the sessions of Crossbar.io itself, e.g. the session that provides the
+  WAMP meta API. They may do anything. No client gets this role, whatever the configuration, a
+  dynamic authenticator or a proxy says, and neither do components or the HTTP bridge. Define an
+  ordinary role with the permissions needed instead.
+* ``rlink`` is only for router-to-router links, see :doc:`Cryptosign-Authentication`.
+
 Static Authorization
 --------------------
 

@@ -13,6 +13,7 @@ from autobahn.wamp.types import ComponentConfig
 from twisted.internet.defer import inlineCallbacks
 
 from crossbar.bridge.rest import CallerResource, PublisherResource, WebhookResource
+from crossbar.common.authrole import check_embedded_authrole
 from crossbar.webservice.base import RouterWebService
 from crossbar.worker.proxy import ProxyController
 from crossbar.worker.router import RouterController
@@ -35,6 +36,7 @@ def _create_resource(
     # the WAMP realm and authid to use for the WAMP session backing this resource
     realm = config["realm"]
     authrole = config.get("role", "anonymous")
+    check_embedded_authrole(authrole)
 
     # create a service session on the router/proxy controller: this will be used
     # to forward HTTP requests to WAMP

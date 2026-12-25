@@ -23,7 +23,7 @@ from autobahn.wamp.message import (
 from txaio import make_logger
 
 from crossbar._util import hlflag, hlid, hltype
-from crossbar.common.authrole import AUTHROLE_RLINK, is_rlink_session
+from crossbar.common.authrole import AUTHROLE_RLINK, AUTHROLE_TRUSTED, is_rlink_session
 from crossbar.common.error import ERROR_NETWORK_FAILURE, LINK_LOST_DURING_CALL
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
@@ -398,7 +398,7 @@ class Dealer(object):
         # disallow registration of procedures starting with "wamp." other than for
         # trusted sessions (that are sessions built into Crossbar.io routing core)
         #
-        if session._authrole is not None and session._authrole != "trusted":
+        if session._authrole is not None and session._authrole != AUTHROLE_TRUSTED:
             is_restricted = register.procedure.startswith("wamp.")
             if is_restricted:
                 reply = message.Error(

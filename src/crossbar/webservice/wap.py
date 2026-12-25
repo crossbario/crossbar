@@ -32,6 +32,7 @@ from twisted.web import resource, server
 from txaio import make_logger
 
 from crossbar._util import hlid, hltype
+from crossbar.common.authrole import check_embedded_authrole
 from crossbar.common.checkconfig import InvalidConfigException, check_dict_args
 from crossbar.webservice.base import RootResource, RouterWebService
 from crossbar.worker.proxy import ProxyController
@@ -91,6 +92,8 @@ class WapResource(resource.Resource):
         assert self._map_adapter is None
         assert self._default_session is None
         assert self._session_cache is None
+
+        check_embedded_authrole(self._authrole)
 
         # create a service session on the router/proxy controller: this will be used
         # to call WAMP procedures to produce data to render Jinja2 templates in HTTP requests

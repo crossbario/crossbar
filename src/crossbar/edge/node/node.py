@@ -27,6 +27,7 @@ from txaio import make_logger
 
 from crossbar._util import hl, hlid, hltype
 from crossbar.common import checkconfig
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.edge.node.management import NodeManagementBridgeSession, NodeManagementSession
 from crossbar.node import controller, node
 
@@ -918,7 +919,7 @@ class FabricNode(node.Node):
         cfg = ComponentConfig(self._realm, extra=extra)
         self._bridge_session = NodeManagementBridgeSession(cfg)
         router = self._router_factory.get(self._realm)
-        self._router_session_factory.add(self._bridge_session, router, authrole="trusted")
+        self._router_session_factory.add(self._bridge_session, router, authrole=AUTHROLE_TRUSTED)
 
     def _set_shutdown_triggers(self, controller_options):
         if "shutdown" in controller_options:

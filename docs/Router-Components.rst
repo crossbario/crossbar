@@ -47,6 +47,14 @@ The common parameters for components are:
 | extra     | Optional data provided to the class when instantiating.                                                                                                 |
 +-----------+---------------------------------------------------------------------------------------------------------------------------------------------------------+
 
+.. note::
+
+    A component has the permissions of its role, like any other client. The role ``trusted`` is
+    reserved for the sessions of Crossbar.io itself, see :ref:`reserved-roles`. The code of the
+    component nevertheless runs in the process of the router: only run components there that you
+    trust, and others in a container worker.
+
+
 
 For components of ``type == "class"``, the following parameters must be provided:
 
