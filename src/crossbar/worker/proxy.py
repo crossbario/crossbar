@@ -25,6 +25,7 @@ from txaio import as_future, make_logger, time_ns
 from txaio.interfaces import ILogger
 
 from crossbar._util import hlid, hltype, hlval
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.common.key import _read_node_key
 from crossbar.interfaces import IRealmContainer
 from crossbar.node import worker
@@ -1713,7 +1714,7 @@ class ProxyController(TransportController):
 
         :returns: True if a route to the realm for the role exists.
         """
-        authrole = authrole or "trusted"
+        authrole = authrole or AUTHROLE_TRUSTED
         if realm in self._routes:
             realm_routes = self._routes[realm]
 

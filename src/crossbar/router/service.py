@@ -19,6 +19,7 @@ from twisted.python.failure import Failure
 from txaio import make_logger
 
 from crossbar._util import hlid, hltype
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.router.observation import is_protected_uri
 from crossbar.router.router import Router
 
@@ -26,7 +27,7 @@ __all__ = ("RouterServiceAgent",)
 
 
 def is_restricted_session(session: ISession):
-    return session.authrole is None or session.authrole == "trusted"
+    return session.authrole is None or session.authrole == AUTHROLE_TRUSTED
 
 
 class RouterServiceAgent(ApplicationSession):

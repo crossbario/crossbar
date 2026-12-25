@@ -619,7 +619,7 @@ class CheckRLinkRoleTests(TestCase):
 
     def _assert_refused(self, config, path):
         with self.assertRaises(checkconfig.InvalidConfigException) as e:
-            checkconfig.check_rlink_role(config)
+            checkconfig.check_reserved_roles(config)
         self.assertIn(path, str(e.exception))
 
     def test_allowed(self):
@@ -629,7 +629,7 @@ class CheckRLinkRoleTests(TestCase):
             self._config(auth=self._principals("cryptosign2")),
             self._config(auth=self._principals("cryptosign")),
         ]:
-            checkconfig.check_rlink_role(config)
+            checkconfig.check_reserved_roles(config)
 
     def test_refused_by_check_config(self):
         checkconfig.check_config(_DEFAULT_PERSONALITY_CLASS, self._config())

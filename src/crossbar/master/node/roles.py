@@ -32,6 +32,20 @@ BUILTIN_ROLES = {
             }
         ],
     },
+    # the management realm backend (MrealmController) joins with the same role as the controller of
+    # the global realm, see the transport "sock1" in the configuration of the master node (#2370)
+    "user-backend-role": {
+        "name": "user-backend",
+        "permissions": [
+            {
+                "uri": "",
+                "match": "prefix",
+                "allow": {"call": True, "register": True, "publish": True, "subscribe": True},
+                "disclose": {"caller": True, "publisher": True},
+                "cache": True,
+            }
+        ],
+    },
     "public-role": {
         "name": "public",
         "permissions": [

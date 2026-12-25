@@ -10,6 +10,7 @@ from typing import Optional
 from autobahn import util
 from pytrie import StringTrie
 
+from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.router.wildcard import WildcardMatcher, WildcardTrieMatcher
 
 __all__ = ("UriObservationMap", "is_protected_uri")
@@ -20,7 +21,7 @@ def is_protected_uri(uri, details=None):
     Test if the given URI is from a "protected namespace" (starting with `wamp.`
     or `crossbar.`). Note that "trusted" clients can access all namespaces.
     """
-    trusted = details and details.caller_authrole == "trusted"
+    trusted = details and details.caller_authrole == AUTHROLE_TRUSTED
     if trusted:
         return False
     else:

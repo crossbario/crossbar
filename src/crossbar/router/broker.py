@@ -23,7 +23,7 @@ from autobahn.wamp.message import (
 from txaio import make_logger
 
 from crossbar._util import hlflag, hlid, hltype
-from crossbar.common.authrole import is_rlink_session
+from crossbar.common.authrole import AUTHROLE_TRUSTED, is_rlink_session
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
 
@@ -278,7 +278,7 @@ class Broker(object):
         # disallow publication to topics starting with "wamp." other than for
         # trusted sessions (that are sessions built into Crossbar.io routing core)
         #
-        if session._authrole is not None and session._authrole != "trusted":
+        if session._authrole is not None and session._authrole != AUTHROLE_TRUSTED:
             is_restricted = publish.topic.startswith("wamp.")
             if is_restricted:
                 if publish.acknowledge:

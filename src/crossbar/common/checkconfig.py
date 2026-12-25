@@ -32,7 +32,7 @@ from autobahn.websocket.util import parse_url
 from yaml import Dumper, Loader, SafeDumper, SafeLoader
 from yaml.constructor import ConstructorError
 
-from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK
+from crossbar.common.authrole import AUTHMETHODS_RLINK, AUTHROLE_RLINK, AUTHROLE_TRUSTED
 
 __all__ = ("check_dict_args", "check_config", "check_config_file", "convert_config_file", "check_guest")
 
@@ -914,21 +914,28 @@ def find_legacy_cryptosign(config):
     return findings
 
 
-def check_rlink_role(config):
+def check_reserved_roles(config):
     """
-    Check that the authrole reserved for router-to-router links is only used where a node must
-    configure it (#2369):
+    Check that the authroles with a fixed meaning are only used where this is allowed.
+
+    The authrole of router-to-router links can only be used where a node must configure it (#2369):
 
     * as a role on a realm: what links may do on this node, and
     * for ``static`` principals of ``cryptosign2`` (or legacy ``cryptosign``) on a listening
       transport of a router worker: which nodes may link to this node.
 
+    The authrole of sessions of Crossbar.io itself can not be used for any other session (#2370). It
+    is only allowed as ``authenticator-role`` on a router worker, which is no role of a client: the
+    service session of the router then calls the dynamic authenticator, which is also the default.
+
     :param config: a (already validated) node configuration dict.
     """
 
-    def _is_allowed(worker_type, path):
+    def _is_allowed(role, worker_type, path):
         if worker_type != "router":
             return False
+        if role == AUTHROLE_TRUSTED:
+            return path[-1] == "authenticator-role"
         if path[0] == "realms":
             return len(path) == 5 and path[2] == "roles" and path[4] == "name"
         return (
@@ -942,14 +949,17 @@ def check_rlink_role(config):
     def _scan(node, path):
         if isinstance(node, Mapping):
             for k, v in node.items():
+                # configuration of user code, or forwarded to clients
+                if k == "extra":
+                    continue
                 is_role = k in ("role", "authrole", "default-role", "authenticator-role") or (
                     k == "name" and len(path) > 1 and path[-2] == "roles"
                 )
-                if is_role and v == AUTHROLE_RLINK:
-                    yield path + [k]
+                if is_role and v in (AUTHROLE_RLINK, AUTHROLE_TRUSTED):
+                    yield v, path + [k]
                 # proxy routes map role names to connections
-                elif k == AUTHROLE_RLINK and path and path[0] == "routes":
-                    yield path + [k]
+                elif k in (AUTHROLE_RLINK, AUTHROLE_TRUSTED) and path and path[0] == "routes":
+                    yield k, path + [k]
                 else:
                     yield from _scan(v, path + [k])
         elif isinstance(node, (list, tuple)):
@@ -957,13 +967,20 @@ def check_rlink_role(config):
                 yield from _scan(item, path + [i])
 
     for i, worker in enumerate(config.get("workers", [])):
-        for path in _scan(worker, []):
-            if not _is_allowed(worker.get("type", None), path):
+        for role, path in _scan(worker, []):
+            if not _is_allowed(role, worker.get("type", None), path):
                 location = "".join("[{}]".format(p) if isinstance(p, int) else ".{}".format(p) for p in path)
+                if role == AUTHROLE_TRUSTED:
+                    reason = (
+                        "sessions of Crossbar.io itself, and cannot be used in {} - use an ordinary role of the realm"
+                    )
+                else:
+                    reason = (
+                        "router-to-router links, and cannot be used in {} - it can only be configured as a role of a "
+                        "realm, and for static principals of cryptosign2 on a transport of a router worker"
+                    )
                 raise InvalidConfigException(
-                    'the role "{role}" is reserved for router-to-router links, and cannot be used in workers[{i}]{location} '
-                    "- it can only be configured as a role of a realm, and for static principals of cryptosign2 on a "
-                    "transport of a router worker".format(role=AUTHROLE_RLINK, i=i, location=location)
+                    'the role "{}" is reserved for '.format(role) + reason.format("workers[{}]{}".format(i, location))
                 )
 
 
@@ -3322,7 +3339,7 @@ def check_router_component(personality, component, ignore=[]):
                 "type": (True, [str]),
                 # we MUST have a realm to embed the session in the right router realm
                 "realm": (True, [str]),
-                # we MAY be given an explicit role to embed the session under (since this is trusted setup anyways)
+                # we MAY be given an explicit role to embed the session under (but not "trusted", see check_reserved_roles)
                 "role": (False, [str]),
                 "references": (False, [Sequence]),
                 "classname": (True, [str]),
@@ -3340,7 +3357,7 @@ def check_router_component(personality, component, ignore=[]):
                 "type": (True, [str]),
                 # we MUST have a realm to embed the session in the right router realm
                 "realm": (True, [str]),
-                # we MAY be given an explicit role to embed the session under (since this is trusted setup anyways)
+                # we MAY be given an explicit role to embed the session under (but not "trusted", see check_reserved_roles)
                 "role": (False, [str]),
                 "callbacks": (False, [dict]),
                 # any user extra configuration to forward
@@ -4351,7 +4368,7 @@ def check_config(personality, config):
         log.debug("Checking worker item {item} ..", item=i)
         personality.check_worker(personality, worker)
 
-    check_rlink_role(config)
+    check_reserved_roles(config)
 
 
 def check_config_file(personality, configfile):

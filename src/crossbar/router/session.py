@@ -31,6 +31,7 @@ from twisted.internet.defer import inlineCallbacks
 from twisted.python.failure import Failure
 from txaio import make_logger
 
+from crossbar.common.authrole import AUTHROLE_TRUSTED, TRUSTED_DENIED
 from crossbar.interfaces import IRealmStore
 from crossbar.node.native import NativeWorkerClientProtocol
 from crossbar.router import NotAttached
@@ -430,6 +431,16 @@ class RouterApplicationSession(object):
             raise Exception("RouterApplicationSession.send: unhandled message {0}".format(msg))
 
 
+def _refuse_trusted(res):
+    """
+    Whatever has authenticated a session, also a cookie stored earlier: it never gets the authrole
+    which is reserved for sessions of Crossbar.io itself (#2370).
+    """
+    if isinstance(res, Accept) and res.authrole == AUTHROLE_TRUSTED:
+        return Deny(ApplicationError.NOT_AUTHORIZED, message=TRUSTED_DENIED)
+    return res
+
+
 class RouterSession(BaseSession):
     """
     WAMP router session. This class implements :class:`autobahn.wamp.interfaces.ITransportHandler`.
@@ -622,6 +633,7 @@ class RouterSession(BaseSession):
                         )
                         return
 
+                    res = _refuse_trusted(res)
                     if isinstance(res, Accept):
                         custom = {
                             "x_cb_node": self._router_factory._node_id,
@@ -677,6 +689,7 @@ class RouterSession(BaseSession):
                         )
                         return
 
+                    res = _refuse_trusted(res)
                     if isinstance(res, Accept):
                         custom = {
                             "x_cb_node": self._router_factory._node_id,
