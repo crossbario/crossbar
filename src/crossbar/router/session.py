@@ -43,6 +43,7 @@ from crossbar.router.auth import (
     PendingAuthTicket,
     PendingAuthWampCra,
 )
+from crossbar.router.auth.anonymous import check_anonymous_proxy_transport
 from crossbar.router.protocol import WampRawSocketServerProtocol, WampWebSocketServerProtocol
 from crossbar.router.router import Router, RouterFactory
 
@@ -1063,6 +1064,10 @@ class RouterSession(BaseSession):
                             "scram",
                         ] + list(extra_auth_methods.keys())
                         if authmethod in pending_auth_methods:
+                            deny = check_anonymous_proxy_transport(authmethod, self._transport)
+                            if deny:
+                                return deny
+
                             pending_auth_klass_2: Type[PendingAuth]
                             if authmethod in AUTHMETHOD_MAP:
                                 pending_auth_klass_2 = AUTHMETHOD_MAP[authmethod]

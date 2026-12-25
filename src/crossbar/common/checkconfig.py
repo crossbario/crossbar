@@ -3243,6 +3243,30 @@ def check_connecting_transport_rawsocket(personality, transport):
             )
 
 
+def check_anonymous_proxy_endpoint(transport):
+    """
+    Check that ``anonymous-proxy`` is only used on a Unix domain socket (#2468): it applies the
+    identity which the peer forwards, without authentication.
+
+    :param transport: Router transport item to check, with all transports nested in it.
+    :type transport: dict
+    """
+    etype = transport.get("endpoint", {}).get("type", None)
+
+    def _scan(node, path):
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                if k == "auth" and isinstance(v, Mapping) and "anonymous-proxy" in v:
+                    raise InvalidConfigException(
+                        "anonymous-proxy in {} is only allowed on an endpoint of type "
+                        "'unix', not '{}' - use cryptosign2-proxy instead".format(".".join(path + [k]), etype)
+                    )
+                _scan(v, path + [str(k)])
+
+    if etype != "unix":
+        _scan(transport, [])
+
+
 def check_router_transport(personality, transport, ignore=[]):
     """
     Check router transports.
@@ -3310,6 +3334,8 @@ def check_router_transport(personality, transport, ignore=[]):
 
     else:
         raise InvalidConfigException("logic error")
+
+    check_anonymous_proxy_endpoint(transport)
 
 
 def check_router_component(personality, component, ignore=[]):

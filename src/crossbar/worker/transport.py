@@ -17,6 +17,7 @@ from txaio import make_logger
 import crossbar
 from crossbar._util import hlid, hltype, hlval
 from crossbar.bridge.mqtt.wamp import WampMQTTServerFactory
+from crossbar.common.checkconfig import InvalidConfigException, check_anonymous_proxy_endpoint
 from crossbar.common.twisted.endpoint import create_listening_port_from_config
 from crossbar.common.twisted.web import Site
 from crossbar.router.protocol import WampRawSocketServerFactory, WampWebSocketServerFactory
@@ -507,6 +508,13 @@ class TransportController(WorkerController):
             )
             self.log.error(emsg)
             raise ApplicationError("crossbar.error.already_running", emsg)
+
+        try:
+            check_anonymous_proxy_endpoint({"endpoint": transport.config["endpoint"], "paths": {path: config}})
+        except InvalidConfigException as e:
+            emsg = "Invalid Web transport service configuration: {}".format(e)
+            self.log.error(emsg)
+            raise ApplicationError("crossbar.error.invalid_configuration", emsg)
 
         caller = details.caller if details else None
         self.publish(

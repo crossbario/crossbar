@@ -279,6 +279,10 @@ The proxy is identified by its public key; the name of the principal is only a l
 A listed proxy is trusted to forward the identity (realm, authid and authrole) of the
 clients it has authenticated.
 
+On the same host, a proxy worker can instead connect over a Unix domain socket with
+``anonymous-proxy``. This does not authenticate the proxy: whoever can open the socket file can
+choose the identity of a client. It is therefore refused on all other endpoints, such as TCP.
+
 The handshake authenticates the proxy, but it does not encrypt the connection. Between
 hosts, use TLS and set ``"channel_binding": "required"`` in **both** places above, which
 binds the authentication to the TLS connection.
