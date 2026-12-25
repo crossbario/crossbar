@@ -719,6 +719,54 @@ class CheckTrustedRoleTests(TestCase):
             checkconfig.check_config(mock.Mock(), json.load(f))
 
 
+class CheckAnonymousProxyTests(TestCase):
+    """
+    The authmethod "anonymous-proxy" can only be used on Unix domain sockets (#2468).
+    """
+
+    ENDPOINTS = [
+        {"type": "unix", "path": "router.sock"},
+        {"type": "tcp", "port": 8080},
+        {"type": "tcp", "port": 8080, "interface": "127.0.0.1"},
+        {"type": "twisted", "server_string": "unix:router.sock"},
+    ]
+
+    def _check(self, transport, location):
+        for endpoint in self.ENDPOINTS:
+            config = dict(transport, endpoint=endpoint)
+            if endpoint["type"] == "unix":
+                checkconfig.check_router_transport(_DEFAULT_PERSONALITY_CLASS, config)
+            else:
+                with self.assertRaises(checkconfig.InvalidConfigException) as e:
+                    checkconfig.check_router_transport(_DEFAULT_PERSONALITY_CLASS, config)
+                for text in [location, "anonymous-proxy", "cryptosign2-proxy", endpoint["type"]]:
+                    self.assertIn(text, str(e.exception))
+
+    def test_transports(self):
+        auth = {"auth": {"anonymous-proxy": {"type": "static"}}}
+        websocket = dict(auth, type="websocket")
+        root = {"/": {"type": "nodeinfo"}}
+        nested = {"type": "path", "paths": {"ws": websocket}}
+        self._check(dict(auth, type="rawsocket"), "auth")
+        self._check(websocket, "auth")
+        self._check({"type": "web", "paths": dict(root, ws=websocket)}, "paths.ws.auth")
+        self._check({"type": "web", "paths": dict(root, sub=nested)}, "paths.sub.paths.ws.auth")
+        self._check({"type": "universal", "rawsocket": auth}, "rawsocket.auth")
+        self._check({"type": "universal", "websocket": {"ws": websocket}}, "websocket.ws.auth")
+        self._check({"type": "universal", "web": {"paths": dict(root, ws=websocket)}}, "web.paths.ws.auth")
+
+    def test_other_authmethods(self):
+        """
+        Other methods, also for proxies, can be used on TCP.
+        """
+        principals = {"proxy1": {"authorized_keys": ["ab" * 32]}}
+        auth = {"anonymous": {"type": "static"}, "cryptosign2-proxy": {"type": "static", "principals": principals}}
+        for endpoint in self.ENDPOINTS[:2]:
+            checkconfig.check_router_transport(
+                _DEFAULT_PERSONALITY_CLASS, {"type": "rawsocket", "endpoint": endpoint, "auth": auth}
+            )
+
+
 class FindLegacyCryptosignTests(TestCase):
     """
     Tests for L{crossbar.common.checkconfig.find_legacy_cryptosign} - the
