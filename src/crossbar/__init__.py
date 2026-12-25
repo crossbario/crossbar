@@ -273,14 +273,15 @@ def run():
         args = [command] + args
         command = "standalone"
 
-    # redirect a plain "crossbar legal" to "crossbar master legal"
+    # redirect a plain "crossbar legal" to "crossbar standalone legal" (the text is the same for all
+    # personalities, but the others need crossbar[db], see #2429)
     if command == "legal":
-        command = "master"
+        command = "standalone"
         args = ["legal"]
 
-    # redirect a plain "crossbar version" to "crossbar master version"
+    # redirect a plain "crossbar version" to "crossbar standalone version"
     if command == "version":
-        command = "master"
+        command = "standalone"
         args = ["version"]
 
     # shell command (using asyncio)
