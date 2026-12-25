@@ -7,6 +7,8 @@
 
 import json
 from collections.abc import Sequence
+from importlib.resources import files
+from unittest import mock
 
 import crossbar
 from crossbar.common import checkconfig
@@ -652,6 +654,69 @@ class CheckRLinkRoleTests(TestCase):
         self._assert_refused(config, "principals.node2.role")
         config = self._config(worker_type="proxy", routes={"realm1": {"rlink": "backend1"}})
         self._assert_refused(config, "routes.realm1.rlink")
+
+
+class CheckTrustedRoleTests(TestCase):
+    """
+    The authrole "trusted" is only for sessions of Crossbar.io itself, and can not be configured (#2370).
+    """
+
+    def _worker(self, worker_type="router", auth=None, paths=None, **worker):
+        transports = [{"type": "web", "endpoint": {"type": "tcp", "port": 8080}, "paths": paths or {}, "auth": auth}]
+        return dict({"type": worker_type, "transports": transports}, **worker)
+
+    def _check(self, **worker):
+        # only check the use of roles, not the configuration of the workers
+        checkconfig.check_config(mock.Mock(), {"version": 2, "workers": [self._worker(**worker)]})
+
+    def _assert_refused(self, path, **worker):
+        with self.assertRaises(checkconfig.InvalidConfigException) as e:
+            self._check(**worker)
+        self.assertIn(path, str(e.exception))
+        self.assertIn('"trusted"', str(e.exception))
+
+    def test_refused(self):
+        principal = {"realm": "realm1", "role": "trusted"}
+        for path, worker in [
+            ("realms[0].roles[0].name", {"realms": [{"name": "realm1", "roles": [{"name": "trusted"}]}]}),
+            ("auth.anonymous.role", {"auth": {"anonymous": {"type": "static", "role": "trusted"}}}),
+            ("auth.ticket.default-role", {"auth": {"ticket": {"type": "dynamic", "default-role": "trusted"}}}),
+            ("principals.joe.role", {"auth": {"ticket": {"type": "static", "principals": {"joe": principal}}}}),
+            ("components[0].role", {"components": [{"type": "class", "realm": "realm1", "role": "trusted"}]}),
+            ("paths.publish.role", {"paths": {"publish": {"type": "publisher", "role": "trusted"}}}),
+            ("paths.app.wamp.authrole", {"paths": {"app": {"type": "wap", "wamp": {"authrole": "trusted"}}}}),
+            ("routes.realm1.trusted", {"worker_type": "proxy", "routes": {"realm1": {"trusted": "backend1"}}}),
+            (
+                "auth.ticket.authenticator-role",
+                {"worker_type": "proxy", "auth": {"ticket": {"type": "dynamic", "authenticator-role": "trusted"}}},
+            ),
+        ]:
+            self._assert_refused(path, **worker)
+
+    def test_allowed(self):
+        """
+        The service session of the router may call a dynamic authenticator (which is the
+        default), and the extra configuration of a component is not ours.
+        """
+        self._check(auth={"ticket": {"type": "dynamic", "authenticator-role": "trusted"}})
+        for role in ["trusted", "rlink"]:
+            self._check(components=[{"type": "class", "realm": "realm1", "extra": {"role": role}}])
+
+    def test_refused_by_check_config(self):
+        component = {"type": "class", "classname": "a.B", "realm": "realm1"}
+        config = {"version": 2, "workers": [{"type": "router", "realms": [{"name": "realm1", "roles": []}]}]}
+        config["workers"][0]["components"] = [component]
+        checkconfig.check_config(_DEFAULT_PERSONALITY_CLASS, config)
+        component["role"] = "trusted"
+        with self.assertRaisesRegex(checkconfig.InvalidConfigException, "trusted"):
+            checkconfig.check_config(_DEFAULT_PERSONALITY_CLASS, config)
+
+    def test_master_node(self):
+        """
+        The controllers of a master node run in container workers, and are not trusted either.
+        """
+        with files("crossbar").joinpath("master/node/config.json").open() as f:
+            checkconfig.check_config(mock.Mock(), json.load(f))
 
 
 class FindLegacyCryptosignTests(TestCase):
