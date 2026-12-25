@@ -30,6 +30,7 @@ from crossbar.common.key import _read_node_key
 from crossbar.interfaces import IRealmContainer
 from crossbar.node import worker
 from crossbar.router.auth import AUTHMETHOD_MAP, PendingAuthScram, PendingAuthTicket, PendingAuthWampCra
+from crossbar.router.auth.anonymous import check_anonymous_proxy_transport
 from crossbar.router.session import RouterFactory, RouterSessionFactory
 from crossbar.worker.controller import WorkerController
 from crossbar.worker.transport import TransportController
@@ -675,7 +676,9 @@ class ProxyFrontendSession(object):
                 )
                 try:
                     # call into authenticator for processing the HELLO message
-                    hello_result = yield as_future(self._pending_auth.hello, realm, details)
+                    hello_result = check_anonymous_proxy_transport(authmethod, self.transport)
+                    if not hello_result:
+                        hello_result = yield as_future(self._pending_auth.hello, realm, details)
                 except Exception as e:
                     self.log.failure()
                     self._send_if_transport_is_alive(

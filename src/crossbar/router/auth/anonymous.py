@@ -5,10 +5,12 @@
 #
 #####################################################################################
 
-from typing import Union
+from typing import Optional, Union
 
 from autobahn import util
+from autobahn.wamp.exception import ApplicationError
 from autobahn.wamp.types import Accept, Challenge, Deny, HelloDetails
+from twisted.internet.address import UNIXAddress
 from txaio import as_future, make_logger
 
 from crossbar._util import hlid, hltype, hlval
@@ -17,6 +19,7 @@ from crossbar.router.auth.pending import PendingAuth
 __all__ = (
     "PendingAuthAnonymous",
     "PendingAuthAnonymousProxy",
+    "check_anonymous_proxy_transport",
 )
 
 
@@ -109,9 +112,29 @@ class PendingAuthAnonymous(PendingAuth):
             )
 
 
+def check_anonymous_proxy_transport(authmethod: str, transport) -> Optional[Deny]:
+    """
+    Deny ``anonymous-proxy`` on anything but a Unix domain socket (#2468).
+
+    The identity forwarded by the peer is applied without authentication, so only access to the
+    socket protects it. The configuration is checked as well, this is the second line of defence.
+
+    :param authmethod: The authentication method to be used.
+    :param transport: The WAMP transport (protocol instance) of the authenticating session.
+    """
+    # look at the socket: the peer in the transport details can come from a HTTP header
+    if authmethod != "anonymous-proxy" or isinstance(transport.transport.getHost(), UNIXAddress):
+        return None
+    return Deny(
+        ApplicationError.NOT_AUTHORIZED,
+        message="anonymous-proxy is only allowed on Unix domain sockets, use cryptosign2-proxy instead",
+    )
+
+
 class PendingAuthAnonymousProxy(PendingAuthAnonymous):
     """
-    Pending Anonymous authentication with additions for proxy
+    Pending Anonymous authentication with additions for proxy. The caller must check the transport
+    before, see :func:`check_anonymous_proxy_transport`.
     """
 
     log = make_logger()

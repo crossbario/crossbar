@@ -13,6 +13,8 @@ from autobahn.wamp import message
 from autobahn.wamp.exception import ApplicationError
 from autobahn.wamp.role import RoleSubscriberFeatures
 from autobahn.wamp.types import ComponentConfig, Deny, TransportDetails
+from twisted.internet.address import UNIXAddress
+from twisted.test.iosim import FakeTransport
 from twisted.trial import unittest
 
 from crossbar.router.auth import cryptosign
@@ -183,6 +185,8 @@ class TestTrustedRoleRefused(unittest.TestCase):
         def authextra(role):
             return {"proxy_realm": "realm1", "proxy_authid": "user1", "proxy_authrole": role}
 
+        # anonymous-proxy is only allowed on Unix domain sockets (#2468)
+        self.patch(FakeTransport, "getHost", lambda _: UNIXAddress("router.sock"))
         auth = {"anonymous-proxy": {"type": "static"}}
         self.assertEqual(self._join(auth, "anonymous-proxy", authextra("anonymous")), "anonymous")
         self._assert_denied(auth, "anonymous-proxy", authextra("trusted"))

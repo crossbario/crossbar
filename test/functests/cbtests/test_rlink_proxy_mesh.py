@@ -488,8 +488,15 @@ node0_config = {
                                 }
                             }
                         },
-                        "anonymous-proxy": {
-                            "type": "static"
+                        "cryptosign2-proxy": {
+                            "type": "static",
+                            "principals": {
+                                "node0": {
+                                    "authorized_keys": [
+                                        "97474dca6e3d1bccf2ab0dea030bde7799c4cbdb6e6f73304b33bfbf0d6a147f"
+                                    ]
+                                }
+                            }
                         }
                     }
                 }
@@ -515,6 +522,11 @@ node0_config = {
                         },
                         "serializer": "cbor",
                         "url": "rs://localhost:7000"
+                    },
+                    "auth": {
+                        "cryptosign2-proxy": {
+                            "type": "static"
+                        }
                     }
                 },
                 "backend_one": {
@@ -528,6 +540,11 @@ node0_config = {
                         },
                         "serializer": "cbor",
                         "url": "rs://localhost:7001"
+                    },
+                    "auth": {
+                        "cryptosign2-proxy": {
+                            "type": "static"
+                        }
                     }
                 },
                 "backend_two": {
@@ -541,6 +558,11 @@ node0_config = {
                         },
                         "serializer": "cbor",
                         "url": "rs://localhost:7002"
+                    },
+                    "auth": {
+                        "cryptosign2-proxy": {
+                            "type": "static"
+                        }
                     }
                 },
                 "backend_three": {
@@ -554,6 +576,11 @@ node0_config = {
                         },
                         "serializer": "cbor",
                         "url": "rs://localhost:7003"
+                    },
+                    "auth": {
+                        "cryptosign2-proxy": {
+                            "type": "static"
+                        }
                     }
                 }
             },
@@ -764,8 +791,15 @@ node1_config = {
                                 }
                             }
                         },
-                        "anonymous-proxy": {
-                            "type": "static"
+                        "cryptosign2-proxy": {
+                            "type": "static",
+                            "principals": {
+                                "node0": {
+                                    "authorized_keys": [
+                                        "97474dca6e3d1bccf2ab0dea030bde7799c4cbdb6e6f73304b33bfbf0d6a147f"
+                                    ]
+                                }
+                            }
                         }
                     }
                 }
@@ -914,8 +948,15 @@ node2_config = {
                                 }
                             }
                         },
-                        "anonymous-proxy": {
-                            "type": "static"
+                        "cryptosign2-proxy": {
+                            "type": "static",
+                            "principals": {
+                                "node0": {
+                                    "authorized_keys": [
+                                        "97474dca6e3d1bccf2ab0dea030bde7799c4cbdb6e6f73304b33bfbf0d6a147f"
+                                    ]
+                                }
+                            }
                         }
                     }
                 }
@@ -1064,8 +1105,15 @@ node3_config = {
                                 }
                             }
                         },
-                        "anonymous-proxy": {
-                            "type": "static"
+                        "cryptosign2-proxy": {
+                            "type": "static",
+                            "principals": {
+                                "node0": {
+                                    "authorized_keys": [
+                                        "97474dca6e3d1bccf2ab0dea030bde7799c4cbdb6e6f73304b33bfbf0d6a147f"
+                                    ]
+                                }
+                            }
                         }
                     }
                 }
