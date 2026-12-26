@@ -98,7 +98,7 @@ class Router(object):
         self._authrole_to_sessions: Dict[str, Set[ISession]] = {}
 
         # map: (realm, authrole, uri, action) -> authorization
-        self._authorization_cache: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+        self._authorization_cache: Dict[Tuple[str, str, str, str, Optional[str]], Dict[str, Any]] = {}
 
         self._broker = self.broker(self, factory._reactor, self._options)
         self._dealer = self.dealer(self, factory._reactor, self._options)
@@ -485,8 +485,9 @@ class Router(object):
         authrole = session._authrole
 
         # the permission of a WAMP client is always determined (only) from
-        # WAMP realm, authrole, URI and action already
-        cache_key = (realm, authrole, uri, action)
+        # WAMP realm, authrole, URI and action already. For a pattern-based subscription or
+        # registration, the matching policy decides which URIs it is about
+        cache_key = (realm, authrole, uri, action, options.get("match") if options else None)
 
         # if we do have a cache entry, use the authorization cached
         cached_authorization = self._authorization_cache.get(cache_key, None)

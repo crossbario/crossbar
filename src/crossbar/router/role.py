@@ -8,7 +8,7 @@
 import re
 from collections.abc import Mapping
 from pprint import pformat
-from typing import Dict
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from autobahn.util import hltype, hlval
 from autobahn.wamp.exception import ApplicationError
@@ -232,6 +232,81 @@ def _compile_wildcard(uri: str) -> re.Pattern[str]:
     return re.compile(r"\.".join(re.escape(component) or r"[^\s\.#]+" for component in uri.split(".")))
 
 
+class _UriSet(NamedTuple):
+    """
+    The set of URIs a rule, a subscription or a registration applies to.
+
+    With ``components`` set, these are the URIs with exactly that many components. Each entry is the
+    text and whether the component may continue after this text: ``("com", False)`` is the component
+    ``com``, ``("", True)`` any component. Otherwise these are all URIs starting with ``prefix``.
+    """
+
+    prefix: str
+    components: Optional[Tuple[Tuple[str, bool], ...]] = None
+
+    @staticmethod
+    def from_pattern(uri: str, match: Optional[str]) -> "_UriSet":
+        if match == "prefix":
+            return _UriSet(uri)
+        components = tuple((text, match == "wildcard" and not text) for text in uri.split("."))
+        return _UriSet._from_components(components)
+
+    @staticmethod
+    def _from_components(components: Tuple[Tuple[str, bool], ...]) -> "_UriSet":
+        # the text all URIs of the set start with
+        fixed: List[str] = []
+        for text, is_open in components:
+            fixed.append(text)
+            if is_open:
+                break
+        return _UriSet(".".join(fixed), components)
+
+    def intersection(self, other: "_UriSet") -> Optional["_UriSet"]:
+        """
+        The URIs which are in both sets, or None if there are none.
+        """
+        if self.components is None and other.components is None:
+            if self.prefix.startswith(other.prefix):
+                return self
+            return other if other.prefix.startswith(self.prefix) else None
+
+        if self.components is None:
+            return other.intersection(self)
+
+        other_components = other.components
+        if other_components is None:
+            texts = other.prefix.split(".")
+            missing = len(self.components) - len(texts)
+            if missing < 0:
+                return None
+            other_components = (
+                tuple((text, False) for text in texts[:-1]) + ((texts[-1], True),) + (("", True),) * missing
+            )
+
+        if len(self.components) != len(other_components):
+            return None
+
+        result = []
+        for (text1, is_open1), (text2, is_open2) in zip(self.components, other_components):
+            if text1 == text2:
+                result.append((text1, is_open1 and is_open2))
+            elif is_open2 and text1.startswith(text2):
+                result.append((text1, is_open1))
+            elif is_open1 and text2.startswith(text1):
+                result.append((text2, is_open2))
+            else:
+                return None
+        return _UriSet._from_components(tuple(result))
+
+    def contains(self, other: "_UriSet") -> bool:
+        """
+        Whether all URIs of the other set are in this set.
+        """
+        if self.components is None:
+            return other.prefix.startswith(self.prefix)
+        return self.intersection(other) == other
+
+
 class RouterRoleStaticAuth(RouterRole):
     """
     A role on a router realm that is authorized using a static configuration.
@@ -305,6 +380,60 @@ class RouterRoleStaticAuth(RouterRole):
             )
         ]
 
+        # all rules with the URIs they apply to, the one that wins comes first
+        self._rules: List[Tuple[_UriSet, RouterPermissions]] = (
+            [(_UriSet.from_pattern(perms.uri, "exact"), perms) for perms in exact.values()]
+            + [(_UriSet.from_pattern(perms.uri, "wildcard"), perms) for _, perms in self._wildcard_permissions]
+            + [
+                (_UriSet.from_pattern(perms.uri, "prefix"), perms)
+                for perms in sorted(prefix.values(), key=lambda perms: len(perms.uri), reverse=True)
+            ]
+            + [(_UriSet.from_pattern("", "prefix"), self._default)]
+        )
+
+        # rules for which it was logged that they do not allow a pattern
+        self._logged_rules: Set[int] = set()
+
+    def _find_pattern_permissions(self, uri: str, match: str, action: str) -> Optional[RouterPermissions]:
+        """
+        Find the rule for a pattern-based subscription or registration.
+
+        A pattern is only allowed if the action is allowed for every URI the pattern matches. This is
+        the case if each rule which denies the action for some of these URIs is overruled there by a
+        more specific rule which allows it. In rare cases this takes several rules together: the
+        pattern is not allowed then.
+
+        :return: The first rule that applies to all URIs of the pattern, or None if not allowed.
+        """
+        requested = _UriSet.from_pattern(uri, match)
+        allowing: List[_UriSet] = []
+
+        for uris, permissions in self._rules:
+            affected = uris.intersection(requested)
+            if affected is None:
+                continue
+            if getattr(permissions, action):
+                allowing.append(uris)
+            elif not any(rule.contains(affected) for rule in allowing):
+                if id(permissions) not in self._logged_rules:
+                    self._logged_rules.add(id(permissions))
+                    self.log.warn(
+                        'role "{role}": {action} for pattern "{uri}" (match="{match}") denied, as the pattern includes '
+                        "URIs for which {rule} does not allow it (logged once per rule)",
+                        role=self.uri,
+                        action=action,
+                        uri=uri,
+                        match=match,
+                        rule="the default"
+                        if permissions is self._default
+                        else 'the rule "{}" (match="{}")'.format(permissions.uri, permissions.match),
+                    )
+                return None
+            if uris.contains(requested):
+                return permissions
+
+        return None
+
     def _find_permissions(self, uri: str) -> RouterPermissions:
         """
         Find the rule for the given URI: an exact rule wins over a wildcard rule, a wildcard rule
@@ -336,10 +465,20 @@ class RouterRoleStaticAuth(RouterRole):
         :type uri: str
         :param action: The action to be performed.
         :type action: str
+        :param options: The options of the request. For a pattern-based subscription or registration,
+            ``match`` is the matching policy, and the action must be allowed for all matching URIs.
+        :type options: dict
 
         :return: bool -- Flag indicating whether session is authorized or not.
         """
-        permissions = self._find_permissions(uri)
+        match = options.get("match") if options else None
+        if match in ("prefix", "wildcard") and action in ("subscribe", "register"):
+            pattern_permissions = self._find_pattern_permissions(uri, match, action)
+            if pattern_permissions is None:
+                return {"allow": False, "cache": False}
+            permissions = pattern_permissions
+        else:
+            permissions = self._find_permissions(uri)
 
         # we now have some permissions, either from matching something
         # or via self._default

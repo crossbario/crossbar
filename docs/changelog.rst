@@ -8,6 +8,8 @@ Changelog
 26.12.2
 -------
 
+* **⚠ behaviour change**: static authorization now allows a pattern-based subscription or registration only if the action is allowed for all URIs the pattern matches. Clients which use a broad pattern may now get ``wamp.error.not_authorized``: the log of the router worker names the rule, see :doc:`Authorization <Authorization>` (`#2505 <https://github.com/crossbario/crossbar/issues/2505>`_)
+* fix: cached authorizations now take the matching policy (``match``) into account (`#2505 <https://github.com/crossbario/crossbar/issues/2505>`_)
 * **⚠ behaviour change** (new): at most 100 requests of a session can wait for a dynamic authorizer, and more are rejected with ``wamp.error.authorization_failed``. The new attribute ``max_pending_authorizations`` of a role changes that (`#2504 <https://github.com/crossbario/crossbar/issues/2504>`_)
 * fix: a request which still waits for a dynamic authorizer when the session ends does not have any effect any more (`#2504 <https://github.com/crossbario/crossbar/issues/2504>`_)
 * **⚠ behaviour change** (fix): a killed session (``wamp.session.kill``, ``wamp.session.kill_by_authid`` and ``wamp.session.kill_by_authrole``) is cut off right away: it is removed from the router, and its connection is dropped. The client does not get a ``GOODBYE`` with ``reason`` and ``message`` any more. This also cuts the connection of a client behind a proxy worker, and a client of a proxy worker when the router worker is gone. As in the WAMP specification, the session of the caller is never killed (`#2503 <https://github.com/crossbario/crossbar/issues/2503>`_)

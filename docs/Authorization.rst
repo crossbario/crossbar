@@ -161,6 +161,15 @@ The above rule, using the wildcard URI pattern ``"*"`` would apply to
 
     If no rule matches, the action is denied.
 
+A client can also subscribe or register with a pattern (``"match": "prefix"`` or
+``"match": "wildcard"``). This is only allowed if the action is allowed for **every** URI the
+pattern matches. For example, with a rule that allows ``com.example.*`` and another one that does
+not allow ``com.example.internal``, a client can subscribe to the prefix ``com.example.public.``,
+but not to the prefix ``com.example.``. Note that a rule does not allow the actions which it does
+not mention: a rule for ``com.example.add`` with only ``"call": true`` also has the effect that the
+prefix ``com.example.`` can not be subscribed to. The log of the router worker names the rule when
+a pattern is denied.
+
 In the above example configuration, a publication to
 ``com.example.fronted.action1`` would thus be allowed, since the URI
 pattern of the second defined rule which matches the publication URI,
@@ -201,6 +210,10 @@ The arguments to the call are:
    ``register``, or ``call`` indicating what is being authorized
 -  ``options``: A ``dict`` containing any options give to the original
    procedure (e.g. ``{"match": "prefix"}``)
+
+For a pattern-based subscription or registration, ``uri`` is the pattern, and ``options["match"]``
+is ``"prefix"`` or ``"wildcard"``. The authorizer should then only allow the action if it is allowed
+for all URIs the pattern matches.
 
 For fully working examples, see
 [crossbarexample/authorization](https://github.com/crossbario/crossbar-examples/tree/master/authorization/dynamic.
