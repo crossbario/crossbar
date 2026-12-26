@@ -149,8 +149,17 @@ with 4 boolean attributes (one for each WAMP interaction).
 The above rule, using the wildcard URI pattern ``"*"`` would apply to
 *any* URI.
 
-    When a given concrete URI matches more than one rule, the rule with
-    the longest matching URI (pattern) wins.
+    When a given concrete URI matches more than one rule, exactly one of
+    them is used. The order of the rules in the configuration does not matter:
+
+    1. A rule for exactly this URI wins over all others.
+    2. Next come rules with a wildcard, like ``com.*.private`` (or
+       ``com..private`` with ``"match": "wildcard"``). If several match, they are
+       compared component by component from the left, and the first one with a fixed
+       component where the others have a wildcard wins.
+    3. Last come rules for a prefix, like ``com.*``. The longest one wins.
+
+    If no rule matches, the action is denied.
 
 In the above example configuration, a publication to
 ``com.example.fronted.action1`` would thus be allowed, since the URI

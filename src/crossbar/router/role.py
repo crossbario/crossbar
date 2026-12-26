@@ -5,12 +5,14 @@
 #
 #####################################################################################
 
+import re
 from collections.abc import Mapping
 from pprint import pformat
+from typing import Dict
 
 from autobahn.util import hltype, hlval
 from autobahn.wamp.exception import ApplicationError
-from autobahn.wamp.uri import Pattern, convert_starred_uri
+from autobahn.wamp.uri import convert_starred_uri
 from pytrie import StringTrie
 from twisted.python.failure import Failure
 from txaio import make_logger
@@ -222,6 +224,14 @@ class RouterTrustedRole(RouterRole):
         return True
 
 
+def _compile_wildcard(uri: str) -> re.Pattern[str]:
+    """
+    Compile a wildcard URI pattern, like ``com..private``: an empty component matches exactly one
+    non-empty component, all others are compared literally.
+    """
+    return re.compile(r"\.".join(re.escape(component) or r"[^\s\.#]+" for component in uri.split(".")))
+
+
 class RouterRoleStaticAuth(RouterRole):
     """
     A role on a router realm that is authorized using a static configuration.
@@ -266,20 +276,54 @@ class RouterRoleStaticAuth(RouterRole):
                 cache=True,
             )
 
-        # Trie of explicitly configured permissions
-        self._permissions = StringTrie()
-        self._wild_permissions = StringTrie()
+        # Explicitly configured permissions, one collection per match policy, so that a rule can
+        # not hide a rule of another policy (GHSA-8656-j22x-xh28). If the same URI is configured
+        # twice with the same policy, the last rule is used.
+        exact: Dict[str, RouterPermissions] = {}
+        wildcard: Dict[str, RouterPermissions] = {}
+        prefix = StringTrie()
 
-        # for "wildcard" URIs, there will be a ".." in them somewhere,
-        # and so we want to match on the biggest prefix
-        # (i.e. everything to the left of the first "..")
         for obj in permissions or []:
             perms = RouterPermissions.from_dict(obj)
-            if ".." in perms.uri:
-                trunc = perms.uri[: perms.uri.index("..")]
-                self._wild_permissions[trunc] = perms
+            if ".." in perms.uri or (perms.match == "wildcard" and "" in perms.uri.split(".")):
+                wildcard[perms.uri] = perms
+            elif perms.match == "prefix":
+                prefix[perms.uri] = perms
             else:
-                self._permissions[perms.uri] = perms
+                exact[perms.uri] = perms
+
+        self._exact_permissions = exact
+        self._prefix_permissions = prefix
+
+        # The most specific wildcard rule comes first: compare from the left, a fixed component
+        # goes before a wildcard. Two different patterns of the same length are never equal in
+        # this order if both match the same URI, so the order of the configuration is irrelevant.
+        self._wildcard_permissions = [
+            (_compile_wildcard(perms.uri), perms)
+            for perms in sorted(
+                wildcard.values(), key=lambda perms: [component == "" for component in perms.uri.split(".")]
+            )
+        ]
+
+    def _find_permissions(self, uri: str) -> RouterPermissions:
+        """
+        Find the rule for the given URI: an exact rule wins over a wildcard rule, a wildcard rule
+        over a prefix rule. Of several wildcard rules the most specific one wins, and of several
+        prefix rules the longest one.
+        """
+        permissions = self._exact_permissions.get(uri)
+        if permissions is not None:
+            return permissions
+
+        for pattern, permissions in self._wildcard_permissions:
+            if pattern.fullmatch(uri):
+                return permissions
+
+        try:
+            return self._prefix_permissions.longest_prefix_value(uri)
+        except KeyError:
+            # workaround because of https://bitbucket.org/gsakkis/pytrie/issues/4/string-keys-of-zero-length-are-not
+            return self._prefix_permissions.get("", self._default)
 
     def authorize(self, session, uri, action, options):
         """
@@ -295,31 +339,7 @@ class RouterRoleStaticAuth(RouterRole):
 
         :return: bool -- Flag indicating whether session is authorized or not.
         """
-        try:
-            # longest prefix match of the URI to be authorized against our Trie
-            # of configured URIs for permissions
-            permissions = self._permissions.longest_prefix_value(uri)
-
-            # if there is a _prefix_ matching URI, check that this is actually the
-            # match policy on the permission (otherwise, apply default permissions)!
-            if permissions.match != "prefix" and uri != permissions.uri:
-                permissions = self._default
-
-        except KeyError:
-            # workaround because of https://bitbucket.org/gsakkis/pytrie/issues/4/string-keys-of-zero-length-are-not
-            permissions = self._permissions.get("", self._default)
-
-        # if we found a non-"exact" match, there might be a better one in the wildcards
-        if permissions.match != "exact":
-            try:
-                wildperm = self._wild_permissions.longest_prefix_value(uri)
-                Pattern(wildperm.uri, Pattern.URI_TARGET_ENDPOINT).match(uri)
-            except (KeyError, Exception):
-                # match() raises Exception on no match
-                wildperm = None
-
-            if wildperm is not None:
-                permissions = wildperm
+        permissions = self._find_permissions(uri)
 
         # we now have some permissions, either from matching something
         # or via self._default

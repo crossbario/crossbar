@@ -5,6 +5,8 @@
 #
 #####################################################################################
 
+import itertools
+
 import txaio
 from twisted.internet import defer
 from twisted.trial import unittest
@@ -394,3 +396,88 @@ class TestRouterRoleStaticAuthWild(unittest.TestCase):
         self.assertEqual(False, self.role.authorize(None, "com.whatever", "call", {})["allow"])
         self.assertEqual(False, self.role.authorize(None, "com.whatever", "register", {})["allow"])
         self.assertEqual(True, self.role.authorize(None, "com.whatever", "publish", {})["allow"])
+
+
+def _rule(uri, match, allow):
+    return {
+        "uri": uri,
+        "match": match,
+        "allow": {"call": allow, "register": False, "publish": allow, "subscribe": allow},
+    }
+
+
+class TestStaticRulePrecedence(unittest.TestCase):
+    """
+    All rules of a static role which match a URI are considered: an exact rule wins over a
+    wildcard rule, and a wildcard rule over a prefix rule, in any order of the rules
+    (GHSA-8656-j22x-xh28).
+    """
+
+    ALLOW_COM = _rule("com.", "prefix", True)
+    DENY_PRIVATE = _rule("com..private", "wildcard", False)
+
+    def _check(self, rules, expected, default=None):
+        for permutation in itertools.permutations(rules):
+            role = RouterRoleStaticAuth(None, "testrole", list(permutation), default_permissions=default)
+            for uri, allow in expected.items():
+                for action in ("call", "publish", "subscribe"):
+                    res = role.authorize(None, uri, action, {})
+                    self.assertEqual(res["allow"], allow, (uri, action, [r["uri"] for r in permutation]))
+
+    def test_deny_wildcard(self):
+        self._check([self.ALLOW_COM, self.DENY_PRIVATE], {"com.foo.private": False, "com.foo.other": True})
+
+    def test_same_fixed_prefix(self):
+        self._check(
+            [self.ALLOW_COM, self.DENY_PRIVATE, _rule("com..public", "wildcard", True)],
+            {"com.foo.private": False, "com.foo.public": True, "com.foo.other": True},
+        )
+
+    def test_same_fixed_prefix_allow(self):
+        self._check(
+            [_rule("com.", "prefix", False), self.DENY_PRIVATE, _rule("com..public", "wildcard", True)],
+            {"com.foo.private": False, "com.foo.public": True, "com.foo.other": False},
+        )
+
+    def test_longer_fixed_prefix_not_matching(self):
+        self._check(
+            [self.ALLOW_COM, self.DENY_PRIVATE, _rule("com.foo..status", "wildcard", True)],
+            {"com.foo.private": False, "com.foo.x.status": True, "com.foo.x.other": True},
+        )
+
+    def test_exact_does_not_hide_prefix(self):
+        everything = _rule("", "prefix", True)
+        self._check(
+            [_rule("com.", "prefix", False), _rule("com.foo", "exact", True)],
+            {"com.foo": True, "com.foo.bar": False, "com.foobar": False, "org.foo": True},
+            default=everything,
+        )
+
+    def test_exact_and_prefix_same_uri(self):
+        self._check(
+            [_rule("com.foo", "exact", False), _rule("com.foo", "prefix", True)],
+            {"com.foo": False, "com.foo.bar": True},
+        )
+
+    def test_most_specific_wildcard(self):
+        # both match: the pattern with the longer part before its first wildcard wins
+        self._check(
+            [_rule("com.foo..", "wildcard", False), _rule("com...status", "wildcard", True)],
+            {"com.foo.a.status": False, "com.bar.a.status": True},
+        )
+        self._check(
+            [_rule("com...", "wildcard", True), _rule("com...status", "wildcard", False)],
+            {"com.foo.a.status": False, "com.foo.a.other": True},
+        )
+
+    def test_wildcard_uppercase(self):
+        self._check(
+            [self.ALLOW_COM, _rule("com..Private", "wildcard", False)],
+            {"com.foo.Private": False, "com.foo.private": True},
+        )
+
+    def test_wildcard_at_start_or_end(self):
+        self._check(
+            [self.ALLOW_COM, _rule("com.foo.", "wildcard", False), _rule(".bar", "wildcard", False)],
+            {"com.foo.x": False, "com.bar": False, "com.foo.x.y": True, "com.other": True},
+        )
