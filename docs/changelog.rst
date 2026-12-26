@@ -8,6 +8,7 @@ Changelog
 26.12.2
 -------
 
+* **⚠ behaviour change** (security): static authorization now considers all permission rules of a role which match a URI. Before, a rule could hide another one, so that an action was allowed although a rule denies it: of two wildcard rules with the same part before the first wildcard only the last one was used, a wildcard rule which did not match could hide a shorter one which did, and a rule for a URI could hide the rule for a prefix of it. Wildcard rules with an uppercase letter were ignored. Now an exact rule wins over a wildcard rule, and a wildcard rule over a prefix rule, in any order of the rules, see :doc:`Authorization`. Please check roles with overlapping rules: rules which had no effect before are now used, also those which allow an action (`GHSA-8656-j22x-xh28 <https://github.com/crossbario/crossbar/security/advisories/GHSA-8656-j22x-xh28>`__, `#2499 <https://github.com/crossbario/crossbar/issues/2499>`_)
 * fix: the release notes link to the GitHub release of 26.12.1, and not only to its tag (`#2495 <https://github.com/crossbario/crossbar/issues/2495>`_)
 
 26.12.1
