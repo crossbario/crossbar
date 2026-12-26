@@ -8,7 +8,7 @@ For detailed changelog entries, see :doc:`changelog`.
 26.12.1
 -------
 
-* `GitHub Release <https://github.com/crossbario/crossbar/releases/tag/v26.12.1>`__
+* `GitHub Release <https://github.com/crossbario/crossbar/releases/tag/v26_12_1>`__
 * `PyPI Package <https://pypi.org/project/crossbar/26.12.1/>`__
 * `Documentation <https://crossbario.readthedocs.io/en/v26.12.1/>`__
 

@@ -5,6 +5,11 @@
 Changelog
 =========
 
+26.12.2
+-------
+
+* fix: the release notes link to the GitHub release of 26.12.1, and not only to its tag (`#2495 <https://github.com/crossbario/crossbar/issues/2495>`_)
+
 26.12.1
 -------
 
