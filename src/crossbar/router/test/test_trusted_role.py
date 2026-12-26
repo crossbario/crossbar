@@ -220,12 +220,15 @@ class TestTrustedRoleRefused(unittest.TestCase):
                 _authrealm="realm1",
                 _authextra={},
                 _cbtid=None,
+                _serializer=mock.Mock(),
                 transport_details=TransportDetails(),
             )
             session = RouterSession(self.router_factory)
             transport.factory = mock.Mock()
             transport.factory._config = {"auth": {"cookie": {}}}
             session.onOpen(transport)
+            transport._serializer.stats.return_value = {}
+            self.addCleanup(session.onClose, True)
             session.onMessage(message.Hello("realm1", {"subscriber": RoleSubscriberFeatures()}, ["cookie"]))
             (reply,) = [call.args[0] for call in transport.send.call_args_list]
             if role == "trusted":

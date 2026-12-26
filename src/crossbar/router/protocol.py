@@ -172,7 +172,39 @@ def set_websocket_options(factory, options):
         )
 
 
-class WampWebSocketServerProtocol(websocket.WampWebSocketServerProtocol):
+# default for the transport option "login_timeout" (in ms)
+DEFAULT_LOGIN_TIMEOUT = 30000
+
+
+class LoginTimeout(object):
+    """
+    Drops a connection if the client has not joined a realm in time (transport option "login_timeout").
+    """
+
+    _login_timer = None
+
+    def connectionMade(self):
+        super().connectionMade()
+        timeout = self.factory._config.get("options", {}).get("login_timeout", DEFAULT_LOGIN_TIMEOUT)
+        if timeout:
+            from twisted.internet import reactor
+
+            self._login_timer = reactor.callLater(timeout / 1000.0, self._on_login_timeout)
+
+    def connectionLost(self, reason):
+        if self._login_timer and self._login_timer.active():
+            self._login_timer.cancel()
+        super().connectionLost(reason)
+
+    def _on_login_timeout(self):
+        # the client is fine if it has joined, also if it has left again
+        session = self._session
+        if session is None or not (session._session_id or getattr(session, "_previous_session_id", None)):
+            self.log.debug("dropping connection: login timeout")
+            self.transport.abortConnection()
+
+
+class WampWebSocketServerProtocol(LoginTimeout, websocket.WampWebSocketServerProtocol):
     """
     Crossbar.io WAMP-over-WebSocket server protocol.
     """
@@ -570,7 +602,7 @@ def set_rawsocket_options(factory, options):
     factory.setProtocolOptions(maxMessagePayloadSize=c.get("max_message_size", DEFAULT_MAX_MESSAGE_SIZE))
 
 
-class WampRawSocketServerProtocol(rawsocket.WampRawSocketServerProtocol):
+class WampRawSocketServerProtocol(LoginTimeout, rawsocket.WampRawSocketServerProtocol):
     """
     Crossbar.io WAMP-over-RawSocket server protocol.
     """
@@ -578,7 +610,7 @@ class WampRawSocketServerProtocol(rawsocket.WampRawSocketServerProtocol):
     log = make_logger()
 
     def connectionMade(self):
-        rawsocket.WampRawSocketServerProtocol.connectionMade(self)
+        super().connectionMade()
 
         # transport authentication
         #

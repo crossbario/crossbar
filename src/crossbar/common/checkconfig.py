@@ -1738,16 +1738,21 @@ def check_rawsocket_options(options):
     for k in options:
         if k not in [
             "max_message_size",
+            "login_timeout",
         ]:
             raise InvalidConfigException("encountered unknown attribute '{}' in RawSocket options".format(k))
 
     check_dict_args(
         {
             "max_message_size": (False, [int]),
+            "login_timeout": (False, [int]),
         },
         options,
         "RawSocket options",
     )
+
+    if "login_timeout" in options:
+        _check_milliseconds("login_timeout", options["login_timeout"])
 
     if "max_message_size" in options:
         check_transport_rawsocket_max_message_size(options["max_message_size"])
@@ -1774,6 +1779,7 @@ def check_websocket_options(options):
             "external_port",
             "enable_hybi10",
             "enable_rfc6455",
+            "login_timeout",
             "open_handshake_timeout",
             "close_handshake_timeout",
             "enable_webstatus",
@@ -1806,6 +1812,7 @@ def check_websocket_options(options):
             "external_port": (False, [int]),
             "enable_hybi10": (False, [bool]),
             "enable_rfc6455": (False, [bool]),
+            "login_timeout": (False, [int]),
             "open_handshake_timeout": (False, [int]),
             "close_handshake_timeout": (False, [int]),
             "enable_webstatus": (False, [bool]),
@@ -1839,6 +1846,7 @@ def check_websocket_options(options):
             raise InvalidConfigException("WebSocket option 'auto_ping_size' must be between 12 and 125")
 
     millisecond_intervals = [
+        "login_timeout",
         "open_handshake_timeout",
         "close_handshake_timeout",
         "auto_ping_interval",
