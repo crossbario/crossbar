@@ -30,6 +30,9 @@ class TestCodename(unittest.TestCase):
     def test_known_series_26_11(self):
         self.assertEqual(get_codename("26.11.1"), "Friendly Positive")
 
+    def test_known_series_26_12(self):
+        self.assertEqual(get_codename("26.12.1"), "Move On Up")
+
     def test_dev_suffix(self):
         # a .devN suffix on a known year.month series still resolves
         self.assertEqual(get_codename("26.6.1.dev1"), "Resistance Is Futile")

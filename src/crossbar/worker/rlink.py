@@ -1100,10 +1100,12 @@ class RLinkManager(object):
         :param controller: The router controller this rlink is running under.
         """
         # import here to resolve import dependency issues
-        from crossbar.edge.worker.router import ExtRouterRealm
         from crossbar.worker.router import RouterController
+        from crossbar.worker.types import RouterRealm
 
-        self._realm: ExtRouterRealm = realm
+        # a crossbar.edge.worker.router.ExtRouterRealm on edge nodes. Do not import crossbar.edge
+        # here: it needs crossbar[db], and every router realm has a link manager (#2429)
+        self._realm: RouterRealm = realm
         self._controller: RouterController = controller
 
         # map: link_id -> RLink
