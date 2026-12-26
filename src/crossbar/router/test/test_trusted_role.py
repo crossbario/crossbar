@@ -130,7 +130,7 @@ class TestTrustedRoleRefused(unittest.TestCase):
             def onLeave(self, details):
                 outcome.append((details.reason, details.message))
 
-        factory = WampRawSocketServerFactory(self.session_factory, {"auth": auth})
+        factory = WampRawSocketServerFactory(self.session_factory, {"auth": auth, "options": {"login_timeout": 0}})
         _, pump = connect_application_session(factory, Client, ComponentConfig("realm1"))
         pump.flush()
         return outcome[0]
