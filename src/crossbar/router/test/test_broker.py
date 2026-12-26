@@ -150,6 +150,7 @@ class TestBrokerPublish(unittest.TestCase):
         session = self.session_factory()  # __call__ on the _RouterSessionFactory
         session.onHello = boom
         session.onOpen(transport)
+        self.addCleanup(session.onClose, True)
         msg = message.Hello("realm1", dict(caller=role.RoleCallerFeatures()))
 
         with mock.patch.object(session, "log") as logger:

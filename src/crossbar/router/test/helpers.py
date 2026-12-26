@@ -39,11 +39,14 @@ def make_router():
     # create a router session factory
     session_factory = RouterSessionFactory(router_factory)
 
+    # the connections made in tests are not closed, so do not leave a timer behind
+    config = {"options": {"login_timeout": 0}}
+
     # Create a new WebSocket factory
-    websocket_server_factory = WampWebSocketServerFactory(session_factory, ".", {}, None)
+    websocket_server_factory = WampWebSocketServerFactory(session_factory, ".", config, None)
 
     # Create a new RawSocket factory
-    rawsocket_server_factory = WampRawSocketServerFactory(session_factory, {})
+    rawsocket_server_factory = WampRawSocketServerFactory(session_factory, config)
 
     # Create a new UniSocket factory
     server_factory = UniSocketServerFactory(

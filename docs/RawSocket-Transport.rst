@@ -68,6 +68,9 @@ for RawSocket listening transports are:
 +--------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------+
 | max_message_size   | Maximum size in bytes of incoming (uncompressed) RawSocket messages accepted. Must be between 512 bytes and 16 MB (default: 16777216 = 16 MB)          |
 +--------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------+
+| login_timeout      | Time in ms a client has to join a realm, after which the connection is dropped, or 0 to disable. This includes the opening handshake of the transport  |
+|                    | and authentication. (default: 30000) This is an attribute of "options".                                                                                |
++--------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------+
 | auth               | Authentication to be used for this Endpoint - see :doc:`Authentication<Authentication>`                                                                |
 +--------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------+
 | debug              | Enable transport level debug output. (default: false)                                                                                                  |

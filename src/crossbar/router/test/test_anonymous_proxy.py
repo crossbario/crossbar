@@ -112,10 +112,11 @@ class TestAnonymousProxyTransport(unittest.TestCase):
             controller = mock.Mock(personality=Personality)
             controller.has_realm.return_value = controller.has_role.return_value = True
             session = ProxyFrontendSession(mock.Mock(worker=controller))
-            session.transport = mock.Mock(
+            session.transport = transport = mock.Mock(
                 _authid=None, _authrealm=None, _cbtid=None, transport_details=TransportDetails()
             )
-            session.transport.transport.getHost.return_value = host
+            self.addCleanup(session.onClose, True)
+            transport.transport.getHost.return_value = host
             session._transport_config = {"auth": AUTH}
             extra = {"proxy_realm": "realm1", "proxy_authid": "joe", "proxy_authrole": "anonymous"}
             hello = message.Hello(
@@ -128,7 +129,7 @@ class TestAnonymousProxyTransport(unittest.TestCase):
                 self.assertEqual((accept.authid, accept.authrole), ("joe", "anonymous"))
             else:
                 self.assertFalse(accepted.called)
-                (reply,) = [call.args[0] for call in session.transport.send.call_args_list]
+                (reply,) = [call.args[0] for call in transport.send.call_args_list]
                 self.assertIsInstance(reply, message.Abort)
                 self.assertEqual(reply.reason, "wamp.error.not_authorized")
                 self.assertIn("Unix domain socket", reply.message)

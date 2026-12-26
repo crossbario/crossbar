@@ -31,7 +31,7 @@ from crossbar.interfaces import IRealmContainer
 from crossbar.node import worker
 from crossbar.router.auth import AUTHMETHOD_MAP, PendingAuthScram, PendingAuthTicket, PendingAuthWampCra
 from crossbar.router.auth.anonymous import check_anonymous_proxy_transport
-from crossbar.router.session import RouterFactory, RouterSessionFactory
+from crossbar.router.session import ABORT_CLOSE_TIMEOUT, RouterFactory, RouterSessionFactory, drop_connection
 from crossbar.worker.controller import WorkerController
 from crossbar.worker.transport import TransportController
 
@@ -108,6 +108,13 @@ class ProxyFrontendSession(object):
 
         # pending session id (before the session is fully joined)
         self._pending_session_id = None
+
+        # The opening handshake, see RouterSession: None -> "hello" -> "challenge" -> "authenticate",
+        # or "aborted", which is final. After that, self.transport is None as if the client were gone,
+        # so that results which arrive later are discarded.
+        self._opening = None
+        self._pending_auth = None
+        self._abort_timer = None
 
         # authenticated+joined session information
         self._session_id = None
@@ -195,6 +202,9 @@ class ProxyFrontendSession(object):
             self._controller.unmap_backend(self, self._backend_session)
             self._backend_session = None
 
+        if self._abort_timer and self._abort_timer.active():
+            self._abort_timer.cancel()
+
         # reset everything (even though this frontend protocol instance should not be reused anyways)
         self._reset()
 
@@ -209,23 +219,36 @@ class ProxyFrontendSession(object):
         :type msg: object implementing :class:`autobahn.wamp.interfaces.IMessage`
         """
         self.log.debug("{func} proxy frontend session onMessage(msg={msg})", func=hltype(self.onMessage), msg=msg)
-        if self._session_id is None:
+        if self._opening == "aborted":
+            self.log.debug("{func} message ignored: session was aborted", func=hltype(self.onMessage))
+
+        elif self._session_id is None:
             # no frontend session established yet, so we expect one of HELLO, ABORT, AUTHENTICATE
 
             # https://wamp-proto.org/_static/gen/wamp_latest.html#session-establishment
             if isinstance(msg, message.Hello):
-                yield self._process_Hello(msg)
+                if self._opening is not None:
+                    self._abort_opening(message.Abort("wamp.error.protocol_violation", "unexpected HELLO message"))
+                else:
+                    self._opening = "hello"
+                    yield self._process_Hello(msg)
 
             # https://wamp-proto.org/_static/gen/wamp_latest.html#session-closing
             elif isinstance(msg, message.Abort):
-                assert self.transport is not None
-                self.transport.send(
+                self._abort_opening(
                     message.Abort(ApplicationError.AUTHENTICATION_FAILED, message="Proxy authentication failed")
                 )
 
             # https://wamp-proto.org/_static/gen/wamp_latest.html#wamp-level-authentication
             elif isinstance(msg, message.Authenticate):
-                self._process_Authenticate(msg)
+                # one AUTHENTICATE for one CHALLENGE
+                if self._opening != "challenge":
+                    self._abort_opening(
+                        message.Abort("wamp.error.protocol_violation", "unexpected AUTHENTICATE message")
+                    )
+                else:
+                    self._opening = "authenticate"
+                    self._process_Authenticate(msg)
 
             else:
                 raise ProtocolError(
@@ -466,12 +489,30 @@ class ProxyFrontendSession(object):
 
         return result
 
+    def _abort_opening(self, msg: message.Abort):
+        """
+        Send ABORT to a client which has not joined yet, and close the connection. It is dropped if
+        the client does not close it in time.
+        """
+        transport, self.transport = self.transport, None
+        self._opening = "aborted"
+        self._pending_auth = None
+        self._pending_session_id = None
+        if transport is not None and transport.isOpen():
+            from twisted.internet import reactor
+
+            transport.send(msg)
+            self._abort_timer = reactor.callLater(ABORT_CLOSE_TIMEOUT, drop_connection, transport)
+            transport.close()
+
     def _send_if_transport_is_alive(self, msg):
         # this is a debugging helper
         # We received a message on the backend connection (auth, welcome) and need to send it to the client
         # this is semantically the same as _forward, and it solve the same issues
         # We don't send here, but we also do not cause an exception if the transport is gone
-        if self.transport:
+        if isinstance(msg, message.Abort):
+            self._abort_opening(msg)
+        elif self.transport:
             self.transport.send(msg)
         else:
             self.log.debug("Trying to send a message to the client, but no frontend transport! [{msg}]", msg=msg)
@@ -576,7 +617,7 @@ class ProxyFrontendSession(object):
         for authmethod in authmethods:
             # invalid authmethod
             if authmethod not in AUTHMETHOD_MAP and authmethod not in extra_auth_methods:
-                self.transport.send(
+                self._abort_opening(
                     message.Abort(
                         ApplicationError.AUTHENTICATION_FAILED,
                         message='authmethod "{}" not allowed'.format(authmethod),
@@ -776,6 +817,7 @@ class ProxyFrontendSession(object):
 
                 # if the client is required to do an authentication message exchange, answer sending a CHALLENGE message
                 elif isinstance(hello_result, types.Challenge):
+                    self._opening = "challenge"
                     self._send_if_transport_is_alive(message.Challenge(hello_result.method, extra=hello_result.extra))
 
                 # if the client is denied right away, answer by sending an ABORT message
@@ -810,18 +852,17 @@ class ProxyFrontendSession(object):
             func=hltype(self._process_Authenticate),
             msg=msg,
         )
-        if self._pending_auth:
-            if (
-                isinstance(self._pending_auth, PendingAuthTicket)
-                or isinstance(self._pending_auth, PendingAuthWampCra)
-                or isinstance(self._pending_auth, PendingAuthCryptosign)
-                or isinstance(self._pending_auth, PendingAuthScram)
+        # the challenge is used up, whatever the result is
+        pending_auth, self._pending_auth = self._pending_auth, None
+        if pending_auth:
+            if isinstance(
+                pending_auth, (PendingAuthTicket, PendingAuthWampCra, PendingAuthCryptosign, PendingAuthScram)
             ):
-                auth_result = yield as_future(self._pending_auth.authenticate, msg.signature)
+                auth_result = yield as_future(pending_auth.authenticate, msg.signature)
                 self.log.debug(
                     "{func} processed pending authentication {pending_auth}: {authresult}",
                     func=hltype(self._process_Authenticate),
-                    pending_auth=self._pending_auth,
+                    pending_auth=pending_auth,
                     authresult=auth_result,
                 )
 
@@ -832,7 +873,7 @@ class ProxyFrontendSession(object):
                         "{func} frontend disconnected while processing pending"
                         " authentication {pending_auth}: {authresult}",
                         func=hltype(self._process_Authenticate),
-                        pending_auth=self._pending_auth,
+                        pending_auth=pending_auth,
                         authresult=auth_result,
                     )
                 else:
@@ -843,7 +884,7 @@ class ProxyFrontendSession(object):
                             self.log.info(
                                 "{func} frontend disconnected while connecting backend session {pending_auth}",
                                 func=hltype(self._process_Authenticate),
-                                pending_auth=self._pending_auth,
+                                pending_auth=pending_auth,
                             )
                         except Exception as e:
                             self.log.failure()
@@ -859,7 +900,7 @@ class ProxyFrontendSession(object):
                                 self.log.info(
                                     "{func} frontend disconnected connecting backend session {pending_auth}",
                                     func=hltype(self._process_Authenticate),
-                                    pending_auth=self._pending_auth,
+                                    pending_auth=pending_auth,
                                 )
                                 self._controller.unmap_backend(self, session)
                                 self._backend_session = None
@@ -891,7 +932,7 @@ class ProxyFrontendSession(object):
                                         self.log.info(
                                             "{func} frontend disconnected while joining backend session {pending_auth}",
                                             func=hltype(self._process_Authenticate),
-                                            pending_auth=self._pending_auth,
+                                            pending_auth=pending_auth,
                                         )
                                         self._controller.unmap_backend(self, session)
                                         self._backend_session = None
@@ -1000,7 +1041,7 @@ class ProxyBackendSession(Session):
                 if self._session_id:
                     self._frontend.transport.send(message.Goodbye())
                 else:
-                    self._frontend.transport.send(message.Abort(ApplicationError.AUTHENTICATION_FAILED))
+                    self._frontend._abort_opening(message.Abort(ApplicationError.AUTHENTICATION_FAILED))
             except Exception as e:
                 self.log.info(
                     "Backend closed, Abort/Goodbye to frontend failed: {fail}",

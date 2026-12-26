@@ -63,6 +63,9 @@ except ImportError:
 
 __all__ = ("RouterSessionFactory",)
 
+# How long the peer has to close the connection after the opening handshake was aborted.
+ABORT_CLOSE_TIMEOUT = 5
+
 
 class RouterApplicationSession(object):
     """
@@ -442,6 +445,18 @@ def _refuse_trusted(res):
     return res
 
 
+def drop_connection(transport):
+    """
+    Cut the connection of a WAMP transport right now: no GOODBYE, and no WebSocket closing handshake
+    (which ``transport.abort()`` still does, unless the option ``fail_by_drop`` is set).
+    """
+    connection = getattr(transport, "transport", None)
+    if hasattr(connection, "abortConnection"):
+        connection.abortConnection()
+    elif transport.isOpen():
+        transport.abort()
+
+
 class RouterSession(BaseSession):
     """
     WAMP router session. This class implements :class:`autobahn.wamp.interfaces.ITransportHandler`.
@@ -509,6 +524,12 @@ class RouterSession(BaseSession):
         self._session_roles = None
         self._session_details = None
 
+        # The opening handshake: None (expects HELLO) -> "hello" (HELLO is processed) -> "challenge"
+        # (expects AUTHENTICATE) -> "authenticate" (AUTHENTICATE is processed) -> None (joined).
+        # Or "aborted", which is final: the connection is closed, and nothing is processed any more.
+        self._opening: Optional[str] = None
+        self._abort_timer = None
+
         # session authentication information
         self._pending_auth = None
         self._authid = None
@@ -525,6 +546,10 @@ class RouterSession(BaseSession):
         Implements :func:`autobahn.wamp.interfaces.ITransportHandler.onMessage`
         """
         if self._session_id is None:
+            if self._opening == "aborted":
+                self.log.debug("{func} message ignored: session was aborted", func=hltype(self.onMessage))
+                return
+
             if not self._pending_session_id:
                 self._pending_session_id = util.id()
 
@@ -544,6 +569,7 @@ class RouterSession(BaseSession):
                 self._realm = realm
                 self._session_id = self._pending_session_id
                 self._pending_session_id = None
+                self._opening = None
                 self._goodbye_sent = False
 
                 self._router = self._router_factory.get(realm)
@@ -609,6 +635,10 @@ class RouterSession(BaseSession):
 
             # the first message MUST be HELLO
             if isinstance(msg, message.Hello):
+                if self._opening is not None:
+                    self._abort_opening("wamp.error.protocol_violation", "unexpected HELLO message")
+                    return
+                self._opening = "hello"
                 self._session_roles = msg.roles
 
                 details = HelloDetails(
@@ -625,13 +655,16 @@ class RouterSession(BaseSession):
 
                 def onHello_success(res):
                     self.log.debug("{func}::_on_success(res={res})", func=hltype(self.onMessage), res=res)
-                    msg = None
                     # it is possible this session has disconnected
                     # while onHello was taking place
                     if self._transport is None:
                         self.log.info(
                             "Client session disconnected during authentication",
                         )
+                        return
+
+                    # .. or was aborted
+                    if self._opening == "aborted":
                         return
 
                     res = _refuse_trusted(res)
@@ -653,16 +686,11 @@ class RouterSession(BaseSession):
                         )
 
                     elif isinstance(res, Challenge):
-                        msg = message.Challenge(res.method, res.extra)
+                        self._opening = "challenge"
+                        self._transport.send(message.Challenge(res.method, res.extra))
 
                     elif isinstance(res, Deny):
-                        msg = message.Abort(res.reason, res.message)
-
-                    else:
-                        pass
-
-                    if msg:
-                        self._transport.send(msg)
+                        self._abort_opening(res.reason, res.message)
 
                 def onHello_error(err):
                     self.log.warn(
@@ -678,16 +706,24 @@ class RouterSession(BaseSession):
                 txaio.add_callbacks(d, onHello_success, onHello_error)
 
             elif isinstance(msg, message.Authenticate):
+                # one AUTHENTICATE for one CHALLENGE
+                if self._opening != "challenge":
+                    self._abort_opening("wamp.error.protocol_violation", "unexpected AUTHENTICATE message")
+                    return
+                self._opening = "authenticate"
                 d = txaio.as_future(self.onAuthenticate, msg.signature, {})
 
                 def onAuthenticate_success(res):
-                    msg = None
                     # it is possible this session has disconnected
                     # while authentication was taking place
                     if self._transport is None:
                         self.log.info(
                             "Client session disconnected during authentication",
                         )
+                        return
+
+                    # .. or was aborted
+                    if self._opening == "aborted":
                         return
 
                     res = _refuse_trusted(res)
@@ -709,13 +745,7 @@ class RouterSession(BaseSession):
                         )
 
                     elif isinstance(res, Deny):
-                        msg = message.Abort(res.reason, res.message)
-
-                    else:
-                        pass
-
-                    if msg:
-                        self._transport.send(msg)
+                        self._abort_opening(res.reason, res.message)
 
                 def onAuthenticate_error(err):
                     self.log.warn(
@@ -734,9 +764,7 @@ class RouterSession(BaseSession):
 
                 self._session_id = None
                 self._previous_session_id = None
-                self._pending_session_id = None
-
-                # self._transport.close()
+                self._close_aborted()
 
             else:
                 msg = "{} message received while session is not yet joined".format(str(msg.__class__.__name__).upper())
@@ -831,6 +859,9 @@ class RouterSession(BaseSession):
 
         # set transport to None: the session won't be usable anymore from here ..
         self._transport = None
+        if self._abort_timer and self._abort_timer.active():
+            self._abort_timer.cancel()
+        self._abort_timer = None
 
         # fire callback and close the transport
         if self._session_id:
@@ -873,6 +904,34 @@ class RouterSession(BaseSession):
         else:
             raise SessionNotReady("Already requested to close the session")
 
+    def _abort_opening(self, reason: str, msg: Optional[str] = None):
+        """
+        Send ABORT to a client which has not joined yet, and close the connection.
+        """
+        assert self._transport is not None
+        self._transport.send(message.Abort(reason, msg))
+        self._close_aborted()
+
+    def _close_aborted(self):
+        """
+        End the opening handshake for good: ignore whatever the client still sends, and results of
+        the authentication which arrive later. The connection is closed, and dropped if the client
+        does not close it in time.
+        """
+        self._opening = "aborted"
+        self._pending_auth = None
+        self._pending_session_id = None
+        # (the transport of the MQTT bridge can not be closed from here)
+        if self._transport is not None and hasattr(self._transport, "isOpen") and self._transport.isOpen():
+            from twisted.internet import reactor
+
+            self._abort_timer = reactor.callLater(ABORT_CLOSE_TIMEOUT, self._drop_aborted)
+            self._transport.close()
+
+    def _drop_aborted(self):
+        if self._transport is not None:
+            drop_connection(self._transport)
+
     def _swallow_error_and_abort(self, fail):
         """
         Internal method that logs an error that would otherwise be
@@ -883,10 +942,9 @@ class RouterSession(BaseSession):
         """
         self.log.failure("Internal error (5): {log_failure.value}", failure=fail)
 
-        # tell other side we're done
-        reply = message.Abort("wamp.error.authorization_failed", "Internal server error")
-        assert self._transport is not None
-        self._transport.send(reply)
+        # tell other side we're done, unless it is gone or was told already
+        if self._transport is not None and self._opening != "aborted":
+            self._abort_opening("wamp.error.authorization_failed", "Internal server error")
 
         # cleanup
         if self._router:
@@ -1172,7 +1230,9 @@ class RouterSession(BaseSession):
                     or isinstance(self._pending_auth, PendingAuthCryptosignProxy)
                     or isinstance(self._pending_auth, PendingAuthScram)
                 ):
-                    return self._pending_auth.authenticate(signature)
+                    # the challenge is used up, whatever the result is
+                    pending_auth, self._pending_auth = self._pending_auth, None
+                    return pending_auth.authenticate(signature)
 
                 # should not arrive here: logic error
                 else:
