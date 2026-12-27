@@ -1,110 +1,96 @@
-# Developer Guide
+# Crossbar.io — Developer Guide
 
-This guide is for developers of the Crossbar.io code itself, not for application developers creating Crossbar.io based applications.
+Working notes for developing **Crossbar.io itself** — not for building applications
+on top of it (those docs live at https://crossbar.io/docs/).
 
-## Roadmap
+Tasks below are `just` recipes run from the repository root; `just --list` shows the
+full set. Python environments are created under `.venvs/` via
+[uv](https://docs.astral.sh/uv/); the default set is `cpy315 cpy314 cpy313 cpy312`.
+Pass a venv name to any recipe (`just install-dev cpy314`); omit it to auto-detect
+from the system Python.
 
-### 0.11.0
+## Running "head is gold"
 
-[Milestone for 0.11.0](https://github.com/crossbario/crossbar/milestones/0.11.0)
+"Head is gold" means *the current master of all six WAMP packages* — txaio,
+autobahn-python, zlmdb, cfxdb, wamp-xbr, crossbar — installed together as one
+environment. During a release train, master can be ahead of the latest PyPI release
+(e.g. crossbar and autobahn at `26.12.2.dev1` while the siblings are still at their
+`26.12.1` releases), so a plain install from PyPI will *not* give you head.
 
-* **Python 3** - Crossbar.io runs on Python 3 now!
-* **new logging** - All the code uses a completely new logging system. Lots of improvements to logged information amount and selection.
-* **various improvements in error handling**
-* **File Upload service** - A Web service that provides file upload from browser that works with large files and can be resumed.
-* **Web hook service** - This feature allows Crossbar.io receive Web hook requests from Web services like GitHub and inject WAMP events. The service would work generic enough to digest requests from various Web services.
-* **various bug fixes and enhancement** - Really a lot. In particular startup, shutdown and failure behavior, treatment of errors originating in user code and so on.
+Three ways to get a head environment, depending on what you need.
 
-### 0.12.0
+### Way 1 — editable, from local sibling checkouts (for development)
 
-[Milestone for 0.12.0](https://github.com/crossbario/crossbar/milestones/0.12.0)
+With the five siblings checked out next to the crossbar checkout (`../txaio`,
+`../autobahn-python`, `../zlmdb`, `../cfxdb`, `../wamp-xbr`):
 
-* **PostgreSQL integration** - This is about extending WAMP right into PostgreSQL procedural languages. The Publisher role needs some finishing touches. The Callee role we had in the past in WebMQ, and this needs to be rewritten. The Subscriber role would work similar to Callee, wheras the Caller role we can do using the HTTP bridge.
-* **RawSocket ping/pong** - This is just a feature from the spec we are missing in the Autobahn implementation. And once we have it there, we need to expose the related ping/pong knobs in the config.
-* **Reverse Proxy service** - This is a feature request for a Web service which can be configured on a path and provides reverse proxying of HTTP traffic to a backend server. Essentially, expose the Twisted Web resource that is available.
-* **various bug fixes and enhancement**
+    just install-dev-local cpy314
+    .venvs/cpy314/bin/crossbar version
 
-### 0.13.0
+Installs crossbar and all five siblings editable, so Python changes in any checkout
+take effect at the next `crossbar start`. Re-run after changing dependencies,
+versions, or native (NVX) code.
 
-[Milestone for 0.13.0](https://github.com/crossbario/crossbar/milestones/0.13.0)
+- Installs **whatever each sibling has checked out** — it does *not* verify master.
+  Check each first: `git -C ../<pkg> rev-parse --abbrev-ref HEAD`.
+- A missing sibling is only a warning; that package then comes from PyPI.
+- Third-party deps resolve fresh at install time, so the result is **not reproducible**.
 
-* **Call Cancelling**
-* **Timeouts at different levels**
-* **Various authentication features**
-* **Reflection**
-* **API docs generation**
-* **Payload validation**
+### Way 2 — reproducible, from the lock file (for pinned targets)
 
-### 0.14.0
+The `head-is-gold/` project in the
+[`autobahn-crossbar-fleet`](https://github.com/crossbario/autobahn-crossbar-fleet)
+repo carries a `uv.lock` pinning the six to exact commits plus hashes for every other
+dependency:
 
-[Milestone for 0.14.0](https://github.com/crossbario/crossbar/milestones/0.14.0)
+    cd autobahn-crossbar-fleet/head-is-gold
+    uv sync --locked
+    .venv/bin/crossbar version
 
-* Multi-core support for routers (part 1: transport/routing service processes)
+`just head-is-gold-check` (from that repo's root) lists the pinned commits. Recommended
+whenever reproducibility matters (CI, image builds, shared targets).
 
+### Way 3 — from the GitHub master heads (no checkouts needed)
 
-## Coding Style
+    just install-dev-master cpy314
 
-> The rules and text here follows [Django](https://docs.djangoproject.com/en/1.8/internals/contributing/writing-code/coding-style/).
+Installs the five siblings straight from their GitHub `master` heads (override the ref
+with `WAMP_SIBLING_REF`). Takes whatever master is at that moment — **not reproducible**.
 
-Please follow these coding standards when writing code for inclusion in Crossbar.io.
+### Quick check (any way)
 
-1. Unless otherwise specified, follow [PEP 8](https://www.python.org/dev/peps/pep-0008). However, remember that PEP 8 is only a guide, so respect the style of the surrounding code as a primary goal.
-2. Use 4 spaces for indents.
-3. Use CamelCase for classes and snake_case for variables, functions and members, and UPPERCASE for constants.
-4. Everything that is not part of the public API must be prefixed with a single underscore.
-5. Rules 3 and 4 apply to the public API exposed by AutobahnPython for **both** Twisted and asyncio users as well as everything within the library itself.
-6. An exception to PEP 8 is our rules on line lengths. Don’t limit lines of code to 79 characters if it means the code looks significantly uglier or is harder to read. We allow up to 119 characters as this is the width of GitHub code review; anything longer requires horizontal scrolling which makes review more difficult. Documentation, comments, and docstrings should be wrapped at 79 characters, even though PEP 8 suggests 72.
-7. Use hanging indents with each argument strictly on a separate line to limit line length (see also [here](http://stackoverflow.com/questions/15435811/what-is-pep8s-e128-continuation-line-under-indented-for-visual-indent/15435837#15435837) for an explanation why this is PEP8 compliant):
+    .venvs/<venv>/bin/crossbar version
 
-```python
-raise ApplicationError(
-    u"crossbar.error.class_import_failed",
-    u"Session not derived of ApplicationSession"
-)
-```
+`crossbar version` prints every component's installed version. For a head environment,
+**both** `Crossbar.io` and `Autobahn` must show the development version (e.g.
+`26.12.2.dev1`). If Autobahn shows the last release (e.g. `26.12.1`), you have the PyPI
+autobahn, not head — each line reports the installed package's own version,
+independently of crossbar. The version string alone does not prove the commit (`.dev1`
+is unchanged across many landings); for exact evidence use the lock commits (Way 2) or
+`git rev-parse HEAD` in each checkout.
 
-Code must be checked for PEP8 compliance using [flake8](https://flake8.readthedocs.org/en/2.4.1/) with [pyflakes](https://pypi.python.org/pypi/pyflakes) and [pep8-naming](http://pypi.python.org/pypi/pep8-naming) plugins installed:
+> `just install-dev-locked` is **not** head: it uses crossbar's own `uv.lock`, so
+> autobahn comes from the last PyPI release without the changes made on master since.
 
-    flake8 --max-line-length=119 crossbar
+## Everyday tasks
 
-There is no automatic checker for rule 4, hence reviewers of PRs should manually inspect code for compliance.
+| Task | Command |
+|------|---------|
+| Install crossbar editable + dev deps (fresh resolve) | `just install-dev [venv]` |
+| Install exactly as pinned in `uv.lock` (what `uv sync --frozen` deploys get) | `just install-dev-locked [venv]` |
+| Print the source version | `just version` |
+| Lint / format / type / security checks | `just check [venv]` |
+| Run the test suite (trial + pytest + functional) | `just test [venv]` |
+| Build the docs | `just docs [venv]` (view: `just docs-view`) |
+| Build sdist + wheel | `just build [venv]` |
+| Clean build artifacts | `just clean` |
 
-Note that AutobahnPython currently does not fully comply to above rules:
+Run `just --list` for everything else (per-check recipes, smoke/universe tests,
+release helpers).
 
-```console
-(python279_1)oberstet@thinkpad-t430s:~/scm/crossbar/crossbar$ make flake8_stats
-flake8 --statistics --max-line-length=119 -qq crossbar
-382     E501 line too long (120 > 119 characters)
-145     N802 function name should be lowercase
-29      N803 argument name should be lowercase
-82      N806 variable in function should be lowercase
-make: *** [flake8_stats] Fehler 1
-```
+## Coding style
 
-It also does not comply fully to rule 4. This will get addressed in the next major release (0.12).
-
-## Unicode
-
-The following shows idioms for treating strings/bytes in Crossbar.io
-
-### Environment variables and command line args
-
-Getting Unicode valued enviroment variables and command line arguments MUST be done like this:
-
-```python
-import os, six
-
-val = os.environ[u'MYTICKET']
-if six.PY2:
-    val = val.decode('utf8')
-print(u'{} {}'.format(type(val), val))
-
-val = sys.argv[1]
-if six.PY2:
-    val = val.decode('utf8')
-print(u'{} {}'.format(type(val), val))
-```
-
-Above will work on all *nix operating systems (both Python 2 and 3), as well as on Windows/Python3 (it doesn't work in Windows/Python2! Getting that work is really tricky - Python 3 has code for that, which wasn't backported to Python 2).
-
-> Note that environment variables identifiers MUST match the regular expression `^\$([a-zA-Z_][a-zA-Z0-9_]*)$` for portability. However, for uniform treatment across Py2/3, the identifier should nevertheless be processed as a Unicode type. Hence the use of `u'MYTICKET` in above.
+- [PEP 8](https://www.python.org/dev/peps/pep-0008); 4-space indents; max line length **119**.
+- `CamelCase` classes, `snake_case` functions/variables/members, `UPPERCASE` constants.
+- Non-public names carry a single leading underscore.
+- Enforced by `just check` (format + typing + security).
